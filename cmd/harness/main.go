@@ -1,0 +1,197 @@
+// Command harness 提供单机命令行入口。所有输出均为单行 JSON。
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	core "github.com/izhl/z-harness"
+	"github.com/izhl/z-harness/api"
+	"github.com/izhl/z-harness/api/ports"
+)
+
+const usage = `harness demo --offline [--session ID]
+harness run --session ID --prompt TEXT (--offline | --endpoint URL --model NAME)
+harness resume --session ID (--offline | --endpoint URL --model NAME) [--prompt TEXT]
+harness replay --session ID
+harness fork --session ID --through SEQ [--command ID] [--offline | --endpoint URL --model NAME]
+所有命令支持 --dir，默认 .z-harness。run 省略 --prompt 时从标准输入读取。
+resume 恢复时须使用同一模型配置，省略 --prompt 仅恢复并读取当前状态。
+Ctrl+C 请求取消本轮并关闭运行时。replay 仅解密读取，不能传模型参数。`
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Args[1:], os.Stdin, os.Stdout); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err error) {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
+		_, err = fmt.Fprintln(out, usage)
+		return err
+	}
+	mode := args[0]
+	if mode != "demo" && mode != "run" && mode != "resume" && mode != "replay" && mode != "fork" {
+		return errors.New(usage)
+	}
+	fs := flag.NewFlagSet(mode, flag.ContinueOnError)
+	dir := fs.String("dir", ".z-harness", "本地数据和密钥的父目录")
+	id := fs.String("session", "", "会话 ID")
+	var through uint64
+	var parent string
+	if mode == "fork" {
+		fs.Uint64Var(&through, "through", 0, "已闭合轮次的批尾序号")
+		if len(args) > 1 && !strings.HasPrefix(args[1], "-") {
+			parent = args[1]
+			args = args[1:]
+		}
+	}
+	command := fs.String("command", "", "稳定的输入命令 ID，默认随机生成")
+	text := fs.String("prompt", "", "本轮用户输入")
+	offline := fs.Bool("offline", false, "使用确定性离线回显")
+	endpoint := fs.String("endpoint", "", "Chat Completions 完整 URL")
+	model := fs.String("model", "", "端点上的模型名")
+	stream := fs.Bool("stream", false, "接收 SSE 并校验完整终态")
+	key := fs.Bool("use-env-key", false, "派发时读取 Z_HARNESS_API_KEY")
+	if err = fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 || *dir == "" {
+		return ports.ErrConfig
+	}
+	if parent != "" {
+		if *id != "" {
+			return ports.ErrConfig
+		}
+		*id = parent
+	}
+	if mode == "demo" {
+		if !*offline {
+			return errors.New("demo 需要 --offline")
+		}
+		if *id == "" {
+			*id = rand.Text()
+		}
+		if *text == "" {
+			*text = "你好，z-harness！"
+		}
+	}
+	if *id == "" {
+		return errors.New("需要 --session ID")
+	}
+	root, err := filepath.Abs(*dir)
+	if err != nil {
+		return err
+	}
+	cfg := api.Options{TenantID: "local", Subject: "local", DataDir: filepath.Join(root, "data"), KeyDir: filepath.Join(root, "keys"), Offline: *offline}
+	if mode == "fork" {
+		if through == 0 || *text != "" {
+			return ports.ErrConfig
+		}
+		if *endpoint == "" && *model == "" {
+			cfg.Offline = true
+		}
+		cfg.AuthorizeControl = func(_ context.Context, c ports.ControlCommand) error {
+			if c.Kind != ports.Fork {
+				return ports.ErrDenied
+			}
+			return nil
+		}
+	}
+	if mode == "replay" {
+		if *text != "" || *key || *model != "" || *endpoint != "" || *stream || *offline || *command != "" {
+			return ports.ErrConfig
+		}
+	} else if !cfg.Offline {
+		if *endpoint == "" || *model == "" {
+			return errors.New("请选择 --offline 或同时提供 --endpoint 与 --model")
+		}
+		cfg.HTTP = &ports.HTTPOptions{Endpoint: *endpoint, Model: *model, Stream: *stream}
+		if *key {
+			cfg.HTTP.APIKey = func(context.Context) (string, error) { return os.Getenv("Z_HARNESS_API_KEY"), nil }
+		}
+	} else if *key || *endpoint != "" || *model != "" || *stream {
+		return ports.ErrConfig
+	}
+	if mode == "run" && *text == "" {
+		data, err := io.ReadAll(io.LimitReader(in, (1<<20)+1))
+		if err != nil {
+			return err
+		}
+		if len(data) == 0 || len(data) > 1<<20 {
+			return ports.ErrInvalidCommand
+		}
+		*text = string(data)
+	}
+	rt, err := core.New(cfg)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, rt.Close(context.Background())) }()
+	session := ports.SessionID(*id)
+	enc := json.NewEncoder(out)
+	if mode == "fork" {
+		if *command == "" {
+			*command = rand.Text()
+		}
+		receipt, err := rt.SubmitControl(ctx, ports.ControlCommand{TenantID: cfg.TenantID, SessionID: session,
+			ID: ports.CommandID(*command), Kind: ports.Fork, ThroughSeq: ports.EventSeq(through)})
+		if err != nil {
+			return err
+		}
+		return enc.Encode(struct {
+			Session ports.SessionID `json:"session_id"`
+			ports.CommandReceipt
+		}{receipt.ChildSessionID, receipt})
+	}
+	if mode == "replay" {
+		view, err := rt.Replay(ctx, cfg.TenantID, session)
+		if err != nil {
+			return err
+		}
+		return enc.Encode(view)
+	}
+	var h api.AgentHandle
+	if mode == "resume" {
+		h, err = rt.Resume(ctx, cfg.TenantID, session)
+	} else {
+		h, err = rt.Create(ctx, ports.CreateOptions{TenantID: cfg.TenantID, SessionID: session})
+	}
+	if err != nil {
+		return err
+	}
+	if *text == "" {
+		view, err := rt.Replay(ctx, cfg.TenantID, session)
+		if err != nil {
+			return err
+		}
+		return enc.Encode(view)
+	}
+	if *command == "" {
+		*command = rand.Text()
+	}
+	receipt, err := h.Inject(ctx, ports.CommandID(*command), ports.InboxEntry{Text: *text})
+	if err != nil {
+		return err
+	}
+	return enc.Encode(struct {
+		Session ports.SessionID `json:"session_id"`
+		ports.CommandReceipt
+	}{session, receipt})
+}

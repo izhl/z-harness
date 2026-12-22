@@ -1,0 +1,19 @@
+/.z-harness/
+/harness
+/bin/
+/dist/
+*.test
+*.out
+*.jsonl
+*.key
+.env
+.env.*
+.DS_Store
+go.work
+go.work.sum
+__pycache__/
+*.py[cod]
+
+# Local planning and review material
+/docs/plans/
+/review/

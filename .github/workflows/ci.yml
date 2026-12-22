@@ -1,0 +1,47 @@
+name: Independent Go checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.27.5', '1.26.12']
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ matrix.go }}
+          cache: false
+      - name: Build, test and verify extracted consumer
+        env:
+          GOWORK: 'off'
+          GOPROXY: 'off'
+          GOTOOLCHAIN: local
+        run: |
+          go version
+          test -z "$(gofmt -l .)"
+          test -z "$(find . -maxdepth 1 -name '*_test.go' -print -quit)"
+          test "$(go list -f '{{len .XTestGoFiles}}' ./test)" -gt 0
+          go mod verify
+          go mod tidy -diff
+          go vet -mod=readonly ./...
+          go run ./examples/replay
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -mod=readonly -o "$RUNNER_TEMP/harness-$arch" ./cmd/harness
+            go version -m "$RUNNER_TEMP/harness-$arch"
+          done
+          python3 scripts/check-tests.py
+          python3 scripts/check-tests.py --race
+          python3 scripts/check-standalone.py --commit HEAD

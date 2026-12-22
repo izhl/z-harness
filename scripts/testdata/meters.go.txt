@@ -1,0 +1,51 @@
+// 只编入临时测量归档，不进入库或接口。
+package jsonl
+
+import (
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+type measuredMutex struct {
+	sync.Mutex
+	start                      time.Time
+	wait, hold, count, longest int64
+}
+
+func (m *measuredMutex) Lock() {
+	t := time.Now()
+	m.Mutex.Lock()
+	m.start = time.Now()
+	d := m.start.Sub(t).Nanoseconds()
+	m.wait += d
+	m.longest = max(m.longest, d)
+	m.count++
+}
+func (m *measuredMutex) Unlock() {
+	m.hold += time.Since(m.start).Nanoseconds()
+	m.Mutex.Unlock()
+}
+
+var syncNS, scanNS, verifyNS atomic.Int64
+
+func timedSync(f *os.File) error {
+	start := time.Now()
+	err := f.Sync()
+	syncNS.Add(time.Since(start).Nanoseconds())
+	return err
+}
+func (s *Store) Measurements() map[string]int64 {
+	m := &s.mu
+	m.Mutex.Lock()
+	defer m.Mutex.Unlock()
+	out := map[string]int64{"wait": m.wait, "hold": m.hold, "count": m.count, "longest": m.longest, "sync": syncNS.Swap(0), "scan": scanNS.Swap(0), "verify": verifyNS.Swap(0)}
+	m.wait, m.hold, m.count, m.longest = 0, 0, 0, 0
+	return out
+}
+func (s *Store) ProofCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	PROOFS
+}
