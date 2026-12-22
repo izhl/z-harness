@@ -20,6 +20,9 @@ import (
 )
 
 func (w *workspace) tool(name, description string, fields ...string) ports.ToolSpec {
+	if fields == nil {
+		fields = []string{}
+	}
 	props := make(map[string]any)
 	for _, key := range fields {
 		props[key] = map[string]string{"type": "string"}
@@ -62,6 +65,9 @@ func (w *workspace) configure(cfg *api.Options, id ports.SessionID) {
 
 type proposal struct {
 	ports.ApprovalItem
+	Project  string   `json:"project,omitempty"`
+	Files    []string `json:"files,omitempty"`
+	Executor string   `json:"executor,omitempty"`
 	Tool     string   `json:"tool"`
 	Path     string   `json:"path"`
 	Revision string   `json:"revision"`
@@ -73,6 +79,9 @@ type proposal struct {
 }
 
 type codeReport struct {
+	Repair            string               `json:"repair,omitempty"`
+	Steps             int                  `json:"steps,omitempty"`
+	RuntimeStatus     ports.Status         `json:"runtime_status,omitempty"`
 	Session           ports.SessionID      `json:"session_id"`
 	Status            ports.Status         `json:"status"`
 	LastSeq           ports.EventSeq       `json:"last_seq"`
@@ -101,6 +110,10 @@ func (w *workspace) report(view ports.ReplayView) codeReport {
 	for _, ref := range view.Unverified {
 		r.Unverified = append(r.Unverified, view.Verifications[ref])
 	}
+	var progress repairState
+	if w.repair != nil {
+		progress = w.repairReport(&r, view)
+	}
 	a := view.Pending
 	if a == nil {
 		return r
@@ -128,7 +141,9 @@ func (w *workspace) report(view ports.ReplayView) codeReport {
 			data, _ := json.Marshal([]any{view.SessionID, w.profile, a.Reference, item, c.Name})
 			p.Token = fmt.Sprintf("%x", sha256.Sum256(data))
 		}
-		if err := w.preview(c, &p); err != nil {
+		if w.repair != nil {
+			w.repairPreview(c, &p, progress)
+		} else if err := w.preview(c, &p); err != nil {
 			p.Blocked = "stale or invalid target; reject or cancel"
 		}
 		if !time.Now().Before(a.Deadline) {
@@ -236,6 +251,21 @@ func (o codeOptions) run(ctx context.Context, cfg api.Options, id ports.SessionI
 	}
 	defer w.close()
 	w.configure(&cfg, id)
+	if o.goTest {
+		if o.action == "resume" && prompt != "" {
+			return ports.ErrInvalidCommand
+		}
+		if err = w.enableRepair(&cfg, id); err != nil {
+			return err
+		}
+		if o.action == "start" {
+			files, e := w.project()
+			if e != nil {
+				return e
+			}
+			prompt = revisionPrefix + files.revision() + "\n" + prompt
+		}
+	}
 	var allowed ports.ControlCommand
 	cfg.AuthorizeControl = func(_ context.Context, c ports.ControlCommand) error {
 		if ctx.Err() != nil || c.ID == "" || c != allowed {
@@ -248,6 +278,9 @@ func (o codeOptions) run(ctx context.Context, cfg api.Options, id ports.SessionI
 		return err
 	}
 	defer func() { err = errors.Join(err, rt.Close(context.Background())) }()
+	if w.repair != nil {
+		w.repair.history = func(ctx context.Context) (ports.ReplayView, error) { return rt.Replay(ctx, cfg.TenantID, id) }
+	}
 	// A durable control handoff may outlive its caller's wait. Stop the
 	// runtime too so interrupts reach the active model or formatter.
 	stop := context.AfterFunc(ctx, func() { rt.Close(context.Background()) })
@@ -291,6 +324,12 @@ func (o codeOptions) run(ctx context.Context, cfg api.Options, id ports.SessionI
 		return errors.Join(err, e)
 	}
 	report := w.report(view)
+	if report.Status == "stopped" && err == nil {
+		err = errors.New("no passing test evidence for this revision")
+	}
+	if o.goTest && errors.Is(err, ports.ErrLimit) && report.Steps < repairSteps {
+		report.Repair = "resource_limit"
+	}
 	if o.action == "verify" && err == nil {
 		v := view.Verifications[o.token]
 		report.Verification = &v

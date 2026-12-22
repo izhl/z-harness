@@ -33,6 +33,7 @@ type workspace struct {
 	root               *os.Root
 	lock               *os.File
 	formatter, profile string
+	repair             *repairSession
 	// Only a batch already pending when this invocation started can be approved.
 	deadline time.Time
 }
@@ -185,10 +186,14 @@ func (w *workspace) inspect(a arguments, writable bool) (snapshot, *os.File, err
 		f.Close()
 		return empty, nil, ports.ErrDenied
 	}
+	return w.snapshot(a.Path, info, string(b)), f, nil
+}
+
+func (w *workspace) snapshot(path string, info os.FileInfo, content string) snapshot {
 	h := sha256.New()
-	fmt.Fprintf(h, "%q %q %s ", w.profile, a.Path, identity(info))
-	h.Write(b)
-	return snapshot{Revision: fmt.Sprintf("%x", h.Sum(nil)), Content: string(b)}, f, nil
+	fmt.Fprintf(h, "%q %q %s ", w.profile, path, identity(info))
+	io.WriteString(h, content)
+	return snapshot{Revision: fmt.Sprintf("%x", h.Sum(nil)), Content: content}
 }
 
 func (s snapshot) proposed(name string, a arguments) (string, error) {
@@ -213,6 +218,9 @@ func (s snapshot) proposed(name string, a arguments) (string, error) {
 }
 
 func (w *workspace) execute(ctx context.Context, name string, raw json.RawMessage) (result string, err error) {
+	if w.repair != nil {
+		return w.executeRepair(ctx, name, raw)
+	}
 	a, err := parseArgs(name, raw)
 	if err != nil {
 		return "invalid arguments", nil
@@ -248,16 +256,21 @@ func (w *workspace) execute(ctx context.Context, name string, raw json.RawMessag
 			return "cannot create file", nil
 		}
 	}
-	if _, err = f.WriteAt([]byte(after), 0); err == nil {
+	if err = writeSource(f, after); err != nil {
+		return "", err
+	}
+	return "written; read again for a fresh revision", nil
+}
+
+func writeSource(f *os.File, after string) error {
+	_, err := f.WriteAt([]byte(after), 0)
+	if err == nil {
 		err = f.Truncate(int64(len(after)))
 	}
 	if err == nil {
 		err = f.Sync()
 	}
-	if err != nil {
-		return "", err
-	}
-	return "written; read again for a fresh revision", nil
+	return err
 }
 
 type boundedOutput struct {
