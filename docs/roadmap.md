@@ -1,43 +1,45 @@
-# 可认领任务
+# Open tasks
 
-以下任务以已有实现为起点，进一步扩展覆盖范围。请通过 Issue 认领，提交合成样本和可重复运行的验证步骤。
+[z-harness](../README.md) · English · [简体中文](zh_CN/roadmap.md)
 
-| 编号 | 工作内容 | 验收方式 |
+These tasks extend coverage of existing features. Claim a task in a GitHub issue and include synthetic test data and reproducible verification steps with your contribution.
+
+| ID | Task | Acceptance criteria |
 | --- | --- | --- |
-| ZH-01 | 为现有书架示例增加非法参数演示 | 只导入公共包，用模拟端点验证正常、非法参数、权限拒绝三条路径 |
-| ZH-02 | 扩展已有的事件重放属性测试和历史格式样本 | 固定随机种子，跨批生成输入，重放结果相同，遇到未知强制事件拒绝续写 |
-| ZH-03 | 将现有存储一致性用例整理为可复用测试套件 | 在独立 Go 模块实现最小自定义端口，验证过期写权、批尾冲突、原子释放和错误身份 |
-| ZH-04 | 测量并改进长会话读取性能 | 比较 100、1,000、10,000 条事件的读取时间和内存占用，保持损坏检测与完整批次边界 |
-| ZH-05 | 为已实现的流式持久交付增加慢读取压测 | 区分响应头与首个内容，未通过策略的内容不交付，断流后可回放已经提交的前缀 |
-| ZH-06 | 完善审批恢复 | 用注入时钟覆盖多个审批人、并发决议、重启后到期扫描与晚到审计，证明没有重复派发 |
-| ZH-07 | 基于现有隔离端口接入受审查的执行器 | 在缺少隔离能力时明确拒绝，测试工作目录、网络和环境变量边界 |
-| ZH-08 | 扩展分叉和上下文的压力样本 | 用多层分叉、同文异源和多轮补偿验证定位、撤权和内存上限，保持分支独立追加 |
+| ZH-01 | Add an invalid-argument example to the bookshelf demo. | Use only public packages and a mock endpoint. Cover success, invalid arguments, and permission denial. |
+| ZH-02 | Extend the event replay property tests and historical format fixtures. | Use a fixed random seed to generate inputs across batches. Verify identical replay results and refuse further writes when an unknown mandatory event appears. |
+| ZH-03 | Turn the storage consistency cases into a reusable test suite. | Implement a minimal custom port in a separate Go module. Test stale write access, conflicts at the end of a batch, atomic release, and error identity. |
+| ZH-04 | Measure and improve read performance for long sessions. | Compare read time and memory use for 100, 1,000, and 10,000 events. Preserve corruption detection and complete batch boundaries. |
+| ZH-05 | Stress-test durable streaming delivery with slow readers. | Distinguish receipt of headers from the first content. Withhold content that fails policy checks and replay the committed prefix after a stream breaks. |
+| ZH-06 | Improve approval recovery. | Use an injected clock to test multiple approvers, concurrent decisions, expiration scans after restart, and audits of late decisions. Verify that dispatch never occurs twice. |
+| ZH-07 | Integrate a reviewed executor through the existing isolation port. | Explicitly reject execution when the required isolation is unavailable. Test working directory, network, and environment variable boundaries. |
+| ZH-08 | Extend stress cases for forks and context management. | Use nested forks, identical text from different sources, and compensation across turns to verify source lookup, access revocation, and memory limits. Keep appends independent on each branch. |
 
-## 分版改进计划
+## Development milestones
 
-下表为开发计划，正式发布以模块标签为准。每版分别提供复现、正常对照与回归结果。v3.1 至 v3.6 已分别通过专项验证。
+These milestones track development. Module tags identify formal releases. Each milestone has its own reproduction case, normal control case, and regression results. All six milestones from v3.1 through v3.6 have passed their targeted checks.
 
-| 版本 | 范围 | 状态 |
+| Milestone | Scope | Status |
 | --- | --- | --- |
-| v3.1 | 原生 HTTP 凭据失败、确认未发送时释放本次预算。[专项回归](../test/credential_budget_test.go)覆盖重试、取消、重启与已发送对照 | 专项通过 |
-| v3.2 | [待审取消](../test/paused_cancel_test.go)覆盖重启及决议竞争。[预算核账](../test/budget_review_test.go)覆盖差额、证据、入账状态、余额与再次恢复 | 专项通过 |
-| v3.3 | [文本截断分类](../test/output_truncation_test.go)覆盖普通与流式文本达限、工具片段、缺少终态、计量和重放 | 专项通过 |
-| v3.4 | [跨轮摘要](context.md#text-summaries)覆盖纯文本长会话、滚动整理、独立计量、撤回、重启与分叉撤权 | 专项通过 |
-| v3.5 | [外部存储契约](event-contract.md#external-storage)覆盖条件接管、分页、批内游标及增量回读 | 专项通过 |
-| v3.6 | [可选终态计量](event-contract.md#adapter-meter)覆盖异常归属、估扣、重试与恢复 | 专项通过 |
+| v3.1 | Release the budget reserved for a native HTTP attempt when credential lookup fails and the request is known to be unsent. [Regression tests](../test/credential_budget_test.go) cover retries, cancellation, restart, and a control case where the request was sent. | Targeted checks passed |
+| v3.2 | [Cancellation while awaiting approval](../test/paused_cancel_test.go) covers restart and races with approval decisions. [Budget reconciliation](../test/budget_review_test.go) covers discrepancies, evidence, posting status, remaining balance, and repeated recovery. | Targeted checks passed |
+| v3.3 | [Text truncation classification](../test/output_truncation_test.go) covers output limits for regular and streaming text, partial tool calls, missing terminal states, metering, and replay. | Targeted checks passed |
+| v3.4 | [Cross-turn summaries](context.md#text-summaries) cover long text-only sessions, rolling compaction, separate metering, withdrawal, restart, and access revocation on forks. | Targeted checks passed |
+| v3.5 | The [external storage contract](event-contract.md#external-storage) covers conditional takeover, pagination, cursors within batches, and incremental reads. | Targeted checks passed |
+| v3.6 | [Optional terminal metering](event-contract.md#adapter-meter) covers attribution on failure, estimated charges, retries, and recovery. | Targeted checks passed |
 
-## 可补充的回归样本
+## Additional regression cases
 
-以下是持续维护的样本方向。跨包回归放在 `test/`，专项测试保留在所属子包。用例应能在本模块内独立运行。
+The following areas need ongoing coverage. Keep cross-package regression cases in `test/` and focused tests in the relevant subpackages. Each case should run independently within this module.
 
-| 编号 | 工作内容 | 验收方式 |
+| ID | Task | Acceptance criteria |
 | --- | --- | --- |
-| ZH-09 | 核对流式响应的用量归属与失败记录 | 区分缺省、空值和冲突的响应标识。覆盖实际结算、按预留估算及未派发释放。写入和重放均校验失败阶段、首选路由、限额和摘要 |
-| ZH-10 | 重试准备或等待期间取消并恢复 | 用可控时钟或通道确定取消时点。两次恢复和同键重投后，原尝试只结算一次，检查回执、队列和派发次数 |
-| ZH-11 | 核对压缩响应和流式错误事件的长度边界 | 分别测传输声明与解码后正文、恰好等长和超一字节。覆盖分块错误事件、提前取消和已交付前缀 |
-| ZH-12 | 扩展 ZH-08 的分叉授权与上下文选组 | 在控制回调期间切换来源权限，分别验证发布和回执。提案拒绝后保持原视图，双重约束下在既定试算次数内稳定选择完整工具组 |
-| ZH-13 | 扩展 ZH-04 的跨会话接管及并发重压 | 比较同一存储内逐个和批量交接，覆盖 8 个会话各 4 个旧订阅、慢读者、同会话竞争和淘汰。核对逐帧授权、释放边界、失败游标及最终视图 |
+| ZH-09 | Check usage attribution and failure records for streaming responses. | Distinguish missing, empty, and conflicting response IDs. Cover settlement from actual usage, estimates based on reservations, and release without dispatch. Validate the failure stage, preferred route, limits, and digest on both write and replay. |
+| ZH-10 | Cancel and recover during retry preparation or the retry wait. | Control the cancellation point with a clock or channel. After two recoveries and resubmission with the same key, verify that the original attempt settled exactly once. Check receipts, the queue, and dispatch counts. |
+| ZH-11 | Check size limits for compressed responses and streaming error events. | Test declared transfer size and decoded body size separately, exactly at the limit and one byte over. Include chunked error events, early cancellation, and prefixes already delivered. |
+| ZH-12 | Extend ZH-08 to cover fork authorization and context group selection. | Change source permissions during a control callback and verify publication and receipts separately. Preserve the previous view after proposal rejection. Under both constraints, select complete tool groups consistently within the trial limit. |
+| ZH-13 | Extend ZH-04 to cover takeover across sessions and high concurrency. | Compare individual and batched handoffs in one store. Cover eight sessions with four existing subscriptions each, slow readers, contention within one session, and eviction. Check authorization on every frame, release boundaries, cursors after failure, and final views. |
 
-功能完善后另行安排持续重压。先固定输入、资源限制、采样方法和判据。逐工具链做至少三对交替测量，持续重压每轮至少 30 分钟。分列各会话吞吐、P95/P99、最长等待、逻辑读量、错误和资源回收。竞态检测单独执行。保留所有失败记录，避免为提速跳过核验。
+Schedule sustained load tests separately once the features are complete. First fix the inputs, resource limits, sampling method, and acceptance criteria. Run at least three pairs of alternating measurements per toolchain, with each sustained run lasting at least 30 minutes. Report throughput, P95/P99 latency, longest wait, logical read volume, errors, and resource reclamation for each session. Run the race detector separately. Retain all failure records and keep verification enabled when optimizing performance.
 
-优先欢迎小型文档改进、故障复现和测试。涉及接口、持久格式或新依赖时先讨论兼容性。
+Small documentation improvements, reproducible failures, and tests are especially welcome. Discuss compatibility first if a change affects interfaces, persistent formats, or dependencies.

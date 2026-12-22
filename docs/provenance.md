@@ -1,20 +1,22 @@
-# 来源记录和公开范围
+# Provenance and publication scope
 
-| 内容 | 来源与用途 | 发布检查 |
+[z-harness](../README.md) · English · [简体中文](zh_CN/provenance.md)
+
+| Material | Origin and purpose | Checks before publication |
 | --- | --- | --- |
-| Go 源码、示例和合成测试 | 本项目新编写，使用 AI 辅助编程。设计采用事件日志、可嵌入接口、模型选择工具及受控派发等通用方法 | 逐项核对贡献者的权属、合同、保密义务和 MIT 授权依据 |
-| 文档、脚本及工作流 | 为独立构建与协作编写 | 审查示例、标识、路径和历史，不携带内部资料与凭据 |
-| [MIT 软件许可](../LICENSE) | 恢复本项目原有的标准文本和版权署名 | 确认所有待发布贡献均可按 MIT 授权 |
-| [ZIT 1.0](../ZIT.md) | 本项目自拟的公开声明与独立协议模板 | 提交和使用不要求签署。对外签约前由有权主体审查条款 |
-| Go 标准库、运行时 | 由本机 Go 工具链提供，没有随源码复制实现 | 分发二进制时核对所用工具链的 LICENSE、PATENTS 和第三方声明 |
-| GitHub Actions | 仅在 CI 引用 checkout 和 setup-go，版本固定至提交 | 更新前复核来源、权限及变更 |
+| Go code, examples, and synthetic tests | Written for this project with AI-assisted programming. The design uses common techniques such as event logs, embeddable interfaces, model-driven tool selection, and controlled dispatch. | Review each contributor’s rights, contractual and confidentiality obligations, and authority to license their work under MIT. |
+| Documentation, scripts, and workflows | Written to support independent builds and collaboration. | Check examples, identifiers, paths, and history for internal material and credentials. |
+| [MIT license](../LICENSE) | Restores the project's original standard license text and copyright notice. | Confirm that all contributions in the release can be distributed under MIT. |
+| [ZIT 1.0](../ZIT.md) | A public statement and a separate agreement template drafted for this project. | Signing is optional for contributors and users. An authorized party should review the terms before entering into an agreement. |
+| Go standard library and runtime | Supplied by the local Go toolchain. The repository includes no copies of their implementations. | When distributing binaries, check the toolchain's LICENSE, PATENTS, and third-party notices. |
+| GitHub Actions | CI uses checkout and setup-go, each pinned to a commit. | Review the source, permissions, and changes before updating either action. |
 
-模块当前没有第三方 Go 依赖。对外部实现仅参考设计思路，未在本仓库引入其实现代码、资源或真实会话。后续若引入第三方内容，先补充来源链接、具体版本、授权条款、修改范围和必要声明。
+The module currently has no third-party Go dependencies. External projects informed the design. This repository contains none of their implementation code, assets, or real sessions. Before adding third-party material, document its source URL, exact version, license terms, modifications, and required notices.
 
-## 公开开发版
+## Public development preview
 
-首次公开的源码快照包含 Go 模块、公开文档、合成测试、示例和构建验证工具。早期本地开发历史和内部评审材料未随快照公开。部分测试数据保留生成样本时的版本标识，以便追溯格式。
+The first public source snapshot includes the Go module, public documentation, synthetic tests, examples, and build verification tools. Earlier local development history and internal reviews remain private. Some fixtures retain the version identifiers used when the samples were generated so that their formats can be traced.
 
-## 许可范围
+## Licensing
 
-当前开发版使用标准 [MIT 许可证](../LICENSE)，SPDX 标识为 `MIT`。ZIT 单独陈述项目立场并提供签约模板。历史版本以各自附带的许可为准。新增贡献须注明来源，保留第三方原有声明，并确认有权按 MIT 授权。
+The current development preview uses the standard [MIT license](../LICENSE), with SPDX identifier `MIT`. ZIT separately states the project's position and provides an agreement template. The license accompanying each earlier version applies to that version. New contributions must identify their sources, retain existing third-party notices, and confirm that the contributor has the right to license the work under MIT.

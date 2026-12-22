@@ -1,78 +1,80 @@
-# 事件格式 1 的边界
+# Event format 1 and its guarantees
 
-事件按租户、会话和递增序号定位。批次由存储校验头尾、事件摘要、顺序及同一写入代次。外部存储应使用 [格式契约](../api/ports/batch.go) 和[固定样本](../examples/replay/testdata/v1.json) 检查兼容性。读取完整批次才发布投影。回放不需要工具实现、凭据解析器或当前路由。
+[z-harness](../README.md) · English · [简体中文](zh_CN/event-contract.md)
 
-## 已启用的转换
+Each event is located by tenant, session, and increasing sequence number. Storage validates the first and last sequence numbers of each batch, event digests, ordering, and a single write epoch across the batch. External stores should check compatibility against the [format contract](../api/ports/batch.go) and [fixed fixture](../examples/replay/testdata/v1.json). The runtime publishes a projection only after reading a complete batch. Replay requires no tool implementations, credential resolver, or current route.
 
-| 起点 | 合法事件和必要条件 | 投影结果 |
+## Supported transitions
+
+| Starting point | Valid events and prerequisites | Resulting projection |
 | --- | --- | --- |
-| 无会话 | `session/created` 绑定主体和配置，`session/lease-acquired` 取得写权 | 就绪，可接受命令 |
-| 已接收 | `command/accepted` 保存摘要、来源和受信边界，`turn/started` 开启一轮，`inbox/spliced` 记录领取或丢弃 | 可恢复的队列，按命令 ID 去重 |
-| 已领取 | `user/message-accepted` 与逻辑请求同批，引用领取序号。旧输入按原版规则读取 | 消息已进入历史，悬空领取显式丢弃 |
-| 步开始 | `step/started` 绑定轮内序号，`request/envelope-recorded` 对照消息投影，`developer/message-added` 记录当前步可用的计量反馈 | 冻结逻辑请求，工具集合只可缩小 |
-| 单次尝试 | `budget/reserved` 和 `request/attempt-started` 同批。`request/dispatched` 单独提交后允许发送，`request/response-started` 最多一次 | 预留和发送证据可区分 |
-| 流式交付 | `assistant/frame-committed` 持久化后可见，`policy/decision-recorded` 保存检查结果 | 断流只保留已提交前缀 |
-| 尝试结束 | `request/usage-recorded` 与 `request/attempt-ended` 同批。超预留附 `budget/reconciliation-required`。仅已入账或释放时写 `budget/settled`。成功须含 `assistant/message-committed`。策略阻断包含安全锚点，最终失败含 `request/failed`。中断按前缀生成 `assistant/message-interrupted` | 重试保留同一逻辑请求，最终失败不可再次尝试 |
-| 工具组 | `tool/call-declared` 与锚点配对。`approval/requested`、`turn/paused` 与 `session/lease-released` 原子暂停。`approval/resolved` 逐项决议，换代后 `turn/resumed` | 审批未完成时整组不派发 |
-| 待审取消 | 在原期限内，取消命令、剩余决议、工具结果、排队输入处置、步骤及轮次闭合、回执与租约释放同批提交 | 保留已决项，不写 `turn/resumed`，不派发 |
-| 预算核验 | `command/accepted`、`budget/reconciled`、`command/executed`、`session/lease-released` 按序同批提交。前三项标记 `budget-review/v1` | 从批前差额及累计值复核原尝试、证据、主体、余额和回执。只有 `reconciled` 解除预算阻断，不重复结算 |
-| 授权后 | `tool/dispatch-recorded` 在执行前写入，`tool/outcome-recorded` 保存证据，`tool/result-committed` 按声明顺序配对 | 只有完整结果进入下一步 |
-| 关闭 | `step/ended`、`turn/ended`、`command/executed` 固定对应状态。`Dispose` 释放租约，历史可再次打开 | 可只读重放，后续命令独立去重 |
+| No session | `session/created` binds the principal and configuration. `session/lease-acquired` grants write access. | Ready to accept commands. |
+| Accepted | `command/accepted` stores the digest, source, and trust boundary. `turn/started` opens a turn. `inbox/spliced` records claims or discards. | Recoverable queue with deduplication by command ID. |
+| Claimed | `user/message-accepted` shares a batch with the logical request and references the claim sequence number. Older inputs follow their original version's rules. | The message enters history. Dangling claims are explicitly discarded. |
+| Step start | `step/started` binds the step number within the turn. `request/envelope-recorded` is checked against the message projection. `developer/message-added` records metering feedback available to this step. | The logical request is frozen. The tool set can only shrink. |
+| Single attempt | `budget/reserved` and `request/attempt-started` share a batch. A separate commit of `request/dispatched` permits sending. `request/response-started` occurs at most once. | Reservation and dispatch have distinct evidence. |
+| Streaming delivery | `assistant/frame-committed` becomes visible after persistence. `policy/decision-recorded` stores the review outcome. | Only the committed prefix survives a broken stream. |
+| Attempt end | `request/usage-recorded` and `request/attempt-ended` share a batch. Usage above the reservation adds `budget/reconciliation-required`. Only a booked charge or a released reservation produces `budget/settled`. Success requires `assistant/message-committed`. A policy block includes a safe anchor. A final failure includes `request/failed`. An interruption produces `assistant/message-interrupted` from the prefix. | Retries retain the same logical request. A final failure rules out another attempt. |
+| Tool group | Each `tool/call-declared` pairs with an anchor. `approval/requested`, `turn/paused`, and `session/lease-released` pause the turn atomically. `approval/resolved` records individual decisions. `turn/resumed` follows a change of epoch. | The entire group waits for all approvals to resolve before dispatch. |
+| Cancellation while awaiting approval | Before the original deadline, one batch commits the cancellation command, remaining decisions, tool results, disposition of queued input, step and turn closure, receipts, and lease release. | Existing decisions stand. No `turn/resumed` event or dispatch occurs. |
+| Budget review | `command/accepted`, `budget/reconciled`, `command/executed`, and `session/lease-released` commit in that order in a single batch. The first three carry `budget-review/v1`. | The runtime checks the original attempt, evidence, principal, balance, and receipt against the variance and cumulative totals from before the batch. Only `reconciled` clears the budget block. Settlement happens just once. |
+| After authorization | `tool/dispatch-recorded` precedes execution. `tool/outcome-recorded` stores evidence. `tool/result-committed` pairs results with calls in declaration order. | Only complete results enter the next step. |
+| Closure | `step/ended`, `turn/ended`, and `command/executed` fix the corresponding states. `Dispose` releases the lease. The history can be reopened. | Read-only replay is available. Later commands are deduplicated independently. |
 
-本地配置用 `system/message-set` 保存初始提示。修复事件 `recovery/tool-result-synthesized` 与 `recovery/turn-closed` 及所属修复批次使用稳定 `recovery_token`。标识包含租户、会话、轮次、步、尝试、调用、关联命令和修复种类，排除租约代次与变化的日志尾。重复修复跳过已有事实。非法组合拒绝写入并返回 `ErrManualRepair`。未知必需事件单独返回 `ErrUnknownEvent`。
+The local configuration stores the initial prompt in `system/message-set`. The repair events `recovery/tool-result-synthesized` and `recovery/turn-closed` and their repair batches use a stable `recovery_token`. The identifier includes the tenant, session, turn, step, attempt, call, related command, and repair type. It excludes the lease epoch and the changing log tail. Repeated repairs skip facts already recorded. Invalid combinations are rejected on write with `ErrManualRepair`. An unknown required event returns the distinct error `ErrUnknownEvent`.
 
 <a id="output-truncation"></a>
-## 文本达限与不完整响应
+## Text output limits and incomplete responses
 
-| 已确认的事实 | 失败原因 | 交付与结算 |
+| Confirmed facts | Failure reason | Delivery and settlement |
 |---|---|---|
-| 完整响应以 `finish_reason=length` 结束，全程无工具调用 | `output_truncated` | 不发布截断的终帧。有可信终态用量时按实结算 |
-| `length` 终帧或此前已出现工具调用，或流在工具参数片段中断 | `TOOL_ARGS_TRUNCATED` | 不声明、不派发工具，即使参数恰好是完整 JSON。未闭合的流不采信用量 |
-| 普通响应未给出结束原因，SSE 收到 `[DONE]` 但没有结束原因，已收到结束原因却缺少 `[DONE]`，或工具数组刚打开即中断且尚无调用项 | `response_incomplete` | 普通响应不交付正文。流式只保留已提交前缀。缺少完整计量时按预留估扣 |
+| A complete response ends with `finish_reason=length` and contains no tool calls at any point. | `output_truncated` | The runtime withholds the truncated final frame and charges actual usage when trusted terminal usage is available. |
+| A tool call appears in the `length` frame or earlier, or a stream breaks partway through a tool argument fragment. | `TOOL_ARGS_TRUNCATED` | No tool is declared or dispatched, even if its arguments happen to be complete JSON. Usage from an unfinished stream is untrusted. |
+| A non-streaming response lacks a finish reason, an SSE stream reaches `[DONE]` without a finish reason, a finish reason arrives without `[DONE]`, or the stream breaks just after opening the tool array and before any call entry. | `response_incomplete` | The runtime withholds the non-streaming body. Streaming retains only the committed prefix. Without complete metering, the reservation supplies the estimated charge. |
 
-`request/failed`、`request/attempt-ended` 和 `turn/ended` 记录同一原因。已有可见帧时，`assistant/message-interrupted` 记录原前缀和原因。失败回执的 `Output` 为空，超预留仍进入 `needs_verification`。同键重投返回原回执。已有日志沿用当时记录的原因，不根据缺失的原始响应推断历史分类。
+`request/failed`, `request/attempt-ended`, and `turn/ended` record the same reason. If any frames were visible, `assistant/message-interrupted` records the original prefix and reason. A failure receipt has an empty `Output`. Usage above the reservation still enters `needs_verification`. Resubmission with the same key returns the original receipt. Existing logs keep the reason recorded at the time. Replay never infers a historical classification from a missing raw response.
 
-普通文本传输中断仍走 `transport` 规则，已有交付帧时禁止自动重试。响应字节超限沿用 `response_too_large`，输入超窗沿用 `context_length_exceeded`。
+Transport interruptions during ordinary text delivery still follow the `transport` rules. Automatic retries are prohibited once any frame has been delivered. Exceeding the response byte limit retains `response_too_large`, and exceeding the input window retains `context_length_exceeded`.
 
-## 预检拒绝与重试停止
+## Preflight rejection and stopping retries
 
-- 已预留的原生 HTTP 尝试在本地获取凭据失败、凭据为空或格式无效时，保留 `request/attempt-started`，不写 `request/dispatched`。以 `credential_unavailable` 闭合失败尝试，`request/usage-recorded` 和 `budget/settled` 对本次尝试的 Token 与费用均记零，不增加估扣次数。先前已发送的尝试独立结算。同键重投沿用原回执，凭据恢复后用新命令继续。
-- 服务端返回 HTTP 401 表示已经发送。外部适配器返回凭据错误也不足以证明未发送。存在发送许可且缺少可信用量时仍按预留保守估扣，包括许可提交后发生中断的情况。旧日志按当时的派发及结算记录重放，不追溯改账。
-- `request/failed` 的 `preflight/v2` 记录首个拒绝阶段。无尝试时使用主路由。重试沿用冻结的逻辑请求，并按实际路由计量。预算阶段在 `result` 记录最先触发的 `session_tokens`、`turn_tokens` 或 `cost_micros`，硬额度缺少可信计量时记录 `metering`。其他预检阶段不写限制项。检查已知摘要的十六进制格式和可重建的关联。首次预检失败不保存报文原文，回放无法从摘要还原它。
-- 取消请求的 `cancel_requested` 回执只说明取消已接收。原命令的执行回执与步骤、轮次闭合同批提交。原尝试已知的失败原因仍写入 `request/attempt-ended.reason`，重试准备中止在 `request/failed.basis` 引用该原因。已派发且无可靠用量时按预留估扣一次，未派发则释放预留。
-- 若取消或超时发生在等待、重测等无完整预检依据的阶段，使用 `request/failed.code=retry-stop/v1`，只记录命令、原尝试、原终因和本次停止原因。已有准备阶段拒绝依据时继续用 `preflight/v2`。重试终态已提交时只引用原尝试，不重复结算。如果取消后立即崩溃，接管者只使用持久化事实，不推测尚未记录的传输结果。详见[兼容与回退](log-compatibility.md)。
+- If a native HTTP attempt has reserved its budget and local credential resolution then fails or returns an empty or malformed credential, the log keeps `request/attempt-started` and omits `request/dispatched`. The failed attempt closes with `credential_unavailable`. Both `request/usage-recorded` and `budget/settled` record zero tokens and zero cost for this attempt. The estimated charge count stays unchanged. Earlier dispatched attempts settle independently. Resubmission with the same key reuses the original receipt. Continue with a new command once credentials are available.
+- HTTP 401 from the server proves the request was sent. A credential error from an external adapter cannot establish that a request was never sent. Once permission to send is committed, the runtime conservatively charges the reservation if reliable usage is unavailable, even if an interruption occurs after that commit. Older logs replay the recorded dispatches and settlements without retroactive adjustments.
+- The `preflight/v2` record in `request/failed` identifies the first stage to reject the request. If there was no attempt, it uses the primary route. Retries use the frozen logical request and measure it on the actual route. At the budget stage, `result` records whichever limit triggered first among `session_tokens`, `turn_tokens`, and `cost_micros`. A hard limit without trusted metering records `metering`. Other preflight stages omit the limiting factor. The runtime checks the hexadecimal format of known digests and any relationships it can reconstruct. A failure on the first preflight does not save the raw payload. Replay cannot reconstruct it from a digest.
+- A `cancel_requested` receipt acknowledges only that cancellation was requested. The execution receipt for the original command commits in the batch that closes the step and turn. The known failure reason for the original attempt still goes into `request/attempt-ended.reason`. If retry preparation stops, `request/failed.basis` references that reason. A dispatched attempt with no reliable usage incurs one estimated charge equal to its reservation. An undispatched attempt releases the reservation.
+- If cancellation or timeout occurs during a wait, remeasurement, or another stage without complete preflight evidence, `request/failed.code=retry-stop/v1` records only the command, original attempt, original terminal reason, and current reason for stopping. If preparation already produced evidence for rejection, `preflight/v2` still applies. If the retry's terminal state has already committed, the record only references the original attempt and does not settle it twice. After a crash immediately following cancellation, the writer taking over relies solely on durable facts and never infers unrecorded transport outcomes. See [compatibility and rollback](log-compatibility.md).
 
-## 分支与视图
+## Branches and views
 
-- `session/forked` 与子会话的 `session/created` 同批出现。载荷中的 `fork` 固定父批尾、种子长度、版本及摘要。读取子会话时逐级核验并重建父前缀，拒绝截断批次、未闭合轮次和未核验的外部效果。详见[分叉](fork.md)。
-- `context/compaction-applied` 独占一批。`compaction` 固定分支、来源批尾、版本变化和不受信级别。每个 `shadowed_range` 组保存起始下标、配对的来源标识及截取长度或内联摘要。`digest` 校验变更。撤回使用 `reverts_seq` 指向原事件，不改写历史。
-- [跨轮文本摘要](context.md#text-summaries)按会话选用。`session/created.text_keep` 固定保护轮数。`command/accepted` 内的输入标记 `summarizable` 绑定到命令摘要。只从成功闭合的单步纯文本问答重建索引。未启用时省略这两个字段。
-- 文本编辑独占一个 `shadowed_range` 组，`source_ids` 每项覆盖原始问答一对，按原始下标连续排列。`meter` 记录本分支唯一的凭据、用量和费用。首批提交与重放均核对版本、来源、近期保护、覆盖范围及计量。撤回沿用被补偿组，不再登记凭据。分支继承截点的视图，重新生成引用，不继承父分支的撤回权或账本。
-- 启用视图时，`request/envelope-recorded` 的 `context_evidence` 记录接纳前批尾、投影版本、历史摘要和主路由计量。每次 `request/attempt-started` 用自身 `window` 核对实际报文与预留。重放只使用已提交的记录，不调用计量器。见[上下文管理](context.md)和[持久载荷](../internal/event/context.go)。
-- 委托事件 `delegation/started` 与 `delegation/ended` 仍未实现，按未知强制事件处理。
+- `session/forked` shares a batch with the child's `session/created`. The `fork` payload fixes the end of the parent batch, seed length, version, and digest. Reading the child verifies and reconstructs the parent prefix at each level. Partial batches, open turns, and unverified external effects are rejected. See [forking](fork.md).
+- `context/compaction-applied` occupies a batch of its own. `compaction` fixes the branch, end of the source batch, version change, and untrusted status. Each `shadowed_range` group stores the starting index, paired source identifiers, and either the excerpt length or an inline summary. `digest` verifies the change. A revert uses `reverts_seq` to reference the original event and leaves history intact.
+- [Text summaries across turns](context.md#text-summaries) are optional per session. `session/created.text_keep` fixes the number of protected turns. The input flag `summarizable` in `command/accepted` is bound to the command digest. The index is rebuilt only from successfully completed, single-step, text-only pairs. Both fields are omitted when the feature is disabled.
+- A text edit occupies a single `shadowed_range` group. Each entry in `source_ids` covers one original question and answer, in consecutive order by original index. `meter` records a receipt unique to the branch, along with usage and cost. Both the initial commit and replay check versions, sources, protection for recent turns, coverage, and metering. A revert reuses the group being restored without registering another receipt. A branch inherits the view at the fork point and regenerates references. The parent's right to revert and its ledger stay with the parent.
+- With views enabled, `context_evidence` in `request/envelope-recorded` records the last batch boundary before admission, projection version, history digest, and primary route measurements. Each `request/attempt-started` uses its own `window` to check the actual payload and reservation. Replay relies entirely on committed records and never calls the meter. See [context management](context.md) and the [persistent payloads](../internal/event/context.go).
+- The delegation events `delegation/started` and `delegation/ended` remain unimplemented. The runtime treats both as unknown mandatory events.
 
 <a id="external-storage"></a>
-## 外部日志与增量读取
+## External logs and incremental reads
 
-[存储端口](../api/ports/storage.go)保留原有 `SessionLog`、`Reader` 和 `WriteHandle`。外部存储按需实现以下能力，各自独立。存储负责租户隔离、不可变批次、跨批标识唯一性、写权互斥、失效信号和事务耐久性。读取器提供一致快照，分页只接受零值或已提交批尾，结束时返回空页。内核核对每批的身份、序号、代次与摘要。
+The [storage ports](../api/ports/storage.go) retain the original `SessionLog`, `Reader`, and `WriteHandle` interfaces. External stores can implement each of the following optional capabilities independently. Storage must provide tenant isolation, immutable batches, unique identifiers across batches, exclusive write access, invalidation signals, and transaction durability. Readers provide consistent snapshots. Pagination accepts only zero or the end of a committed batch and returns an empty page at the end of the log. The kernel checks the identity, sequence numbers, epoch, and digest of each batch.
 
-| 可选能力 | 存储保证 | 内核核对和失效处理 |
+| Optional capability | Storage guarantee | Kernel checks and invalidation handling |
 |---|---|---|
-| `ConditionalLog.AcquireAt` | 同一事务核验租户、会话、批尾序号、代次、批标识、摘要及现有租约，取得新代次并独立提交唯一接管事件 | 前后完整回读，对照原前缀和接管事件。冲突、错误或结果未知时不改走 `AcquireWrite`。旧实现仍须自行保证单写和代次隔离 |
-| `VerifiedReader.PrefixCheck` | 关闭读取器后仍能验证原快照前缀和读取资格。无锁、无持久连接，不可只比较最大序号 | 每页最多八批，累计载荷达到 1 MiB 后在完整批尾截页。交付每帧前复核授权和前缀，失效则弃页、报错并保留游标。返回空验证函数时按原批逐帧重读 |
-| `VerifiedWriter.VerifyPrefix` | 实现 `AtomicWriter`，证明本租约的已验证前缀未变、后续持久批次与提交一致。不能用进程内计数代替后端证明 | 派发前独立核对当次逻辑请求、预留和尝试两批。缺证返回 `false, nil`，跨租约缺原请求或缺证时完整重放。撤权、失租、损坏返回错误并阻止派发 |
+| `ConditionalLog.AcquireAt` | In one transaction, verify the tenant, session, last sequence number, epoch, batch ID, digest, and existing lease. Acquire a new epoch and commit a single takeover event in its own batch. | Read the log in full before and after takeover and compare the original prefix and takeover event. A conflict, an error, or an unknown outcome rules out fallback to `AcquireWrite`. Older implementations must still enforce a single writer and isolate epochs themselves. |
+| `VerifiedReader.PrefixCheck` | Keep the original snapshot prefix and read eligibility verifiable after the reader closes. Hold no lock or persistent connection. Comparing only the maximum sequence number is insufficient. | Read at most eight batches per page. End the page at a complete batch boundary once cumulative payload reaches 1 MiB. Recheck authorization and the prefix before delivering each frame. On invalidation, discard the page, return an error, and preserve the cursor. A nil verification function makes the runtime reread the original batch for each frame. |
+| `VerifiedWriter.VerifyPrefix` | Implement `AtomicWriter` and prove that the verified prefix for this lease remains unchanged and subsequent durable batches match the commits. In-process counters cannot replace proof from the backend. | Before dispatch, independently verify the two batches covering the current logical request, reservation, and attempt. If proof is unavailable, return `false, nil`. Missing proof or an original request unavailable across a lease change triggers full replay. Revoked access, lease loss, or corruption returns an error and blocks dispatch. |
 
-订阅 `after` 可以落在批内，首次查找后只保留批尾位置与摘要。旧订阅只排空本写者截至释放时的记录。授权结果不跨帧复用。验证函数须有界，不能回调同一句柄或把整次历史扫描转移到适配器。无法提供这些保证时只实现基础端口。内存样例见[接管](../examples/embed/takeover_test.go)、[读量](../examples/embed/reads_test.go)和[前缀失效](../examples/embed/prefix_test.go)。
+A subscription's `after` cursor can fall inside a batch. After locating it, the runtime retains only the position at the end of the batch and its digest. Old subscriptions drain only through the point at which their writer released its lease. Authorization decisions never carry over between frames. Verification functions must do bounded work. They cannot call back into the same handle or move a full history scan into the adapter. Implement only the base ports if you cannot provide these guarantees. See the in-memory examples for [takeover](../examples/embed/takeover_test.go), [read volume](../examples/embed/reads_test.go), and [prefix invalidation](../examples/embed/prefix_test.go).
 
 <a id="adapter-meter"></a>
-## 自定义模型的终态计量
+## Terminal usage metering for custom models
 
-宿主选择受信的 [`ports.MeteredModel`](../api/ports/model.go) 后，内核每次尝试仅调用一次 `SendMetered`，优先于 `SendDeltas` 和 `Send`。普通适配器无需改动，仍只在完整有效响应后接受 `ModelResponse.Usage`。发送前的 `TokenCounter` 估量和发送后的实际结算相互独立。
+When the host selects a trusted [`ports.MeteredModel`](../api/ports/model.go), the kernel calls `SendMetered` exactly once per attempt, in preference to `SendDeltas` and `Send`. Conventional adapters require no changes. The runtime still accepts their `ModelResponse.Usage` only after a complete, valid response. The `TokenCounter` estimate before sending is independent of settlement after sending.
 
-1. 适配器使用本次收到的 `AttemptID`。收到响应头后同步调用一次 `start`，流式内容经 `delta` 交付，不得在返回值中重复输出。回调失败立即停止交付。不得为补取计量再次请求或延迟取消。
-2. 适配器负责核实服务端响应身份、唯一终态、协议结束标志、完整用量及总数一致性。流式缺尾、断流、多份冲突读数或无法归属时返回空凭据。内核无法独立查验上游账单。只给实现这些检查的适配器启用此端口。
-3. `TerminalUsage` 必须绑定本次尝试、`stop`、`tool_calls` 或 `length` 及两项显式 Token 数。两项均须在 0 至 2³⁰ 内且总和大于零。内核核对响应开始、冻结报文、终态和重复提供的非空读数。无错误时凭据终态必须与响应相同。工具参数错误或明确的输出达限可单独返回终态凭据和错误。
-4. 已核验的用量按冻结价格入账一次。即使文本达限、工具参数无效或已确认终态后审核拒绝，结算也不退回预留。计量不能让失败正文或工具调用通过。缺证、错配、传输失败、泛化的未闭合响应和全零均按预留估扣。使用可选端口时，成功正文若缺凭据也按预留估扣。
-5. 重试和换路重新生成尝试 ID。超预留时保留失败原因和差额，进入 `needs_verification`。回放读取原结算，不调用适配器。主备路由是否具备此能力写入配置绑定，切换时新建会话，并使用 `Profile` 标明适配器实现版本。
+1. Use the `AttemptID` supplied for this attempt. Call `start` synchronously once after receiving the response headers. Deliver streaming content through `delta` and omit it from the return value to avoid duplication. Stop delivery immediately if a callback fails. Never issue another request to obtain usage or delay cancellation to retrieve it.
+2. The adapter must verify that the server response belongs to this attempt, has a single terminal state and the protocol's end marker, and reports complete usage with consistent totals. Return no proof if the stream lacks its ending, breaks prematurely, reports conflicting readings, or cannot be attributed to this attempt. The kernel cannot independently verify upstream bills. Enable this port only for adapters that perform these checks.
+3. `TerminalUsage` must identify this attempt and supply a finish reason of `stop`, `tool_calls`, or `length` and two explicit token counts. Both counts must be between 0 and 2³⁰ inclusive, with a positive sum. The kernel checks response start, the frozen payload, the terminal state, and any nonempty readings supplied more than once. On success, the terminal state in the proof must match the response. For invalid tool arguments or a confirmed output limit, the adapter can return terminal usage alongside the error.
+4. Verified usage is charged once at the frozen price. Text truncation at the limit, invalid tool arguments, and review rejection after a confirmed terminal state never cause settlement to fall back to the reservation. Metering cannot authorize a failed response body or tool call. Missing or mismatched proof, transport failure, a generic incomplete response, and all-zero usage each result in an estimated charge equal to the reservation. With this optional port, even a successful response body incurs the estimated charge if proof is missing.
+5. Retries and route changes get fresh attempt IDs. If usage exceeds the reservation, the runtime retains the failure reason and variance and enters `needs_verification`. Replay reads the original settlement without invoking the adapter. The configuration binding records whether the primary and failover routes support this capability. Start a new session when changing that configuration and use `Profile` to identify the adapter implementation version.
 
-参见[独立嵌入样本](../examples/embed/metering_test.go)及[错误归属、跨尝试和换路测试](../test/adapter_metering_test.go)。
+See the [standalone embedding example](../examples/embed/metering_test.go) and [tests for misattribution, cross-attempt usage, and failover](../test/adapter_metering_test.go).

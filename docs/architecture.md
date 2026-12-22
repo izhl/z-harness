@@ -1,81 +1,83 @@
-# 内核执行和恢复契约
+# Kernel execution and recovery contract
 
-## 组装与所有权
+[z-harness](../README.md) · English · [简体中文](zh_CN/architecture.md)
+
+## Assembly and ownership
 
 ```text
 Go application / cmd/harness
           │
           ├── core.New(api.Options) ── internal/agent
-          │                              ├── request → model/native 或自定义 ModelAdapter
-          │                              ├── tools → 受信工具函数
+          │                              ├── request → model/native or a custom ModelAdapter
+          │                              ├── tools → trusted tool functions
           │                              └── event → SessionLog → projection
           └── api.Runtime / api.AgentHandle → api/ports
 ```
 
-一个运行时绑定一个租户和主体。`New` 不访问网络或会话文件。`Create` 首次取得写权并持久化主体、配置摘要和初始提示。`Resume` 校验归属和配置后重新取得写权并处理未闭合轮次。`Replay` 无须同一模型或工具，验证归属后只读投影。所有者负责关闭自己提供的适配器。运行时释放取得的写句柄及自行创建的 HTTP 连接池。
+Each runtime is bound to one tenant and one principal. `New` accesses neither the network nor session files. `Create` acquires initial write access and persists the principal, configuration digest, and initial prompt. `Resume` verifies ownership and configuration, reacquires write access, and handles unfinished turns. `Replay` verifies ownership and builds a read-only projection without requiring the same model or tools. The host closes the adapters it supplies. The runtime releases the write handles it acquires and the HTTP connection pools it creates.
 
-配置摘要覆盖模型传输配置、提示、工具声明和预算等。凭据回调不序列化。宿主必须在自定义模型、策略、执行函数、工作区或过滤器语义变化时更新 `Profile` 和相关 `ToolSpec.Version`。旧会话的回放不运行这些函数。跨版本续写需要兼容性评审。
+The configuration digest covers model transport settings, prompts, tool declarations, budgets, and related options. Credential callbacks are never serialized. The host must update `Profile` and the relevant `ToolSpec.Version` whenever the behavior of a custom model, policy, execution function, workspace, or filter changes. Replaying an old session never invokes those functions. Review compatibility before continuing a session across versions.
 
-## 命令与交付
+## Commands and delivery
 
-| 阶段 | 持久事实与约束 |
+| Stage | Persisted records and constraints |
 | --- | --- |
-| 接收 | `command/accepted` 持久入队，`inbox/spliced` 标记领取。新消息与逻辑请求同批接纳。同一会话相同 ID 和内容返回原回执，同 ID 异文报 `ErrCommandConflict`。忙时显式使用 `Steering` 或 `FollowUp` 排队。 |
-| 模型请求 | 冻结逻辑消息和工具声明，记录实际请求正文及摘要。同批预留预算、开始尝试。原生 HTTP 先解析并校验配置的凭据，再提交 `request/dispatched`。发送许可持久化后才可传输一次。凭据值不进入正文和日志。 |
-| 模型响应 | 收到响应头先记账，首次内容增量独立记录。逐帧检查时持久化后交付，整条审核时通过后同批提交。结束原因与工具参数不完整时不派发工具。 |
-| 工具 | 记录调用、预检权限和原始 schema。仅显式指定 `ReadOnly` 和 `ParallelSafe` 且非独占的工具可并行。每次派发有独立引用，先记账再执行。按模型声明顺序提交配对结果。 |
-| 结束 | `turn/ended` 和 `command/executed` 给出终态。`CommandReceipt.Ack` 表示命令是否已应用，另查 `Status` 判断成功、取消或中断。 |
+| Intake | `command/accepted` durably queues the command. `inbox/spliced` marks it as claimed. The kernel admits a new message and its logical request in one batch. Reusing an ID with the same content in a session returns the original receipt. Different content under the same ID yields `ErrCommandConflict`. When the session is busy, explicitly queue input with `Steering` or `FollowUp`. |
+| Model request | The kernel freezes the logical messages and tool declarations, then records the actual request body and its digest. The same batch reserves budget and starts the attempt. Native HTTP resolves and validates any configured credentials before committing `request/dispatched`. Only a persisted dispatch authorization permits transmission, and only once. Credential values stay out of the body and log. |
+| Model response | The kernel records the arrival of response headers first and logs the first content delta separately. With per-frame checks, the kernel persists each frame before delivery. With whole-response review, it commits the response in one batch after approval. An incomplete finish reason or incomplete tool arguments prevent tool dispatch. |
+| Tools | The kernel records each call, checks permissions, and validates the arguments against the original schema. It records a distinct dispatch reference before each execution. Only nonexclusive tools explicitly marked both `ReadOnly` and `ParallelSafe` may run concurrently. The kernel commits paired results in the order the model declared the calls. |
+| Completion | `turn/ended` and `command/executed` record the terminal state. `CommandReceipt.Ack` indicates whether the command took effect. Check `Status` separately for success, cancellation, or interruption. |
 
-`Inject` 等待本轮结束或暂停。若调用方提前结束等待，已经接收的输入继续执行。用 `Cancel(ctx, cancelID, ports.CancelOptions{Target: inputID})` 取消指定轮次。`Dispose` 取消在途工作、等待退出、刷盘并释放写权。内核无法强制停止不响应上下文的进程内函数。
+`Inject` waits until the turn ends or pauses. If the caller stops waiting early, the runtime continues processing accepted input. Use `Cancel(ctx, cancelID, ports.CancelOptions{Target: inputID})` to cancel a specific turn. `Dispose` cancels work in flight, waits for it to stop, flushes data to disk, and releases write access. The kernel cannot forcibly stop an in-process function that ignores context cancellation.
 
-会话默认预算为 1,048,576，每轮最多 25 步，每步请求最多 1,024 个输出 token。接纳前先试算最终输入与最大输出。显式预算要求准确计量或声明的可信上界，默认资源保护在缺测时按报文字节估算。每次尝试单独预留，缺少用量时保守结算。该估计不等同于供应商计费。输出过滤只处理助手文本，工具参数另经 schema 和权限校验，工具输出由 `ToolSpec.FilterOutput` 处理。自定义 `ModelAdapter` 须正确表达全部逻辑字段，原样发送已记录的字节，并在返回前同步调用一次响应头回调。
+By default, a session has a budget of 1,048,576 tokens. Each turn can take up to 25 steps, with at most 1,024 output tokens requested per step. Before admission, the kernel checks the final input and maximum output against the budget. Explicit budgets require accurate metering or a declared, trusted upper bound. When measurements are unavailable, the default resource guard estimates usage from the payload size in bytes. Each attempt has its own reservation. Missing usage leads to conservative settlement. The estimate may differ from the provider's bill. Output filtering covers only assistant text. Tool arguments undergo separate schema and permission checks, and `ToolSpec.FilterOutput` handles tool output. A custom `ModelAdapter` must represent all logical fields correctly, send the exact bytes recorded, and synchronously invoke the response header callback once before returning.
 
-## 原生 HTTP 响应与结算
+## Native HTTP responses and settlement
 
-[原生客户端](../internal/model/native/client.go)默认限制响应为 8 MiB。HTTP 413 表示输入超窗。HTTP 400 仅在不超过 64 KiB 和配置上限、完整且无歧义的 JSON 中识别 `error.code=context_length_exceeded`。其余状态先检查原始 `Content-Length`，包括 429 和 5xx。已知超长直接记 `response_too_large`，不重试。读取 gzip 时，编码字节和解压后的字节分别受 `MaxResponseBytes` 限制。
+The [native client](../internal/model/native/client.go) limits responses to 8 MiB by default. HTTP 413 means that the input exceeded the context window. For HTTP 400, the client recognizes `error.code=context_length_exceeded` only in a complete, unambiguous JSON document within both 64 KiB and the configured limit. For all other statuses, including 429 and 5xx, the client first checks the original `Content-Length`. A known oversize response immediately yields `response_too_large` and cannot be retried. For gzip, `MaxResponseBytes` limits the encoded and decompressed byte counts independently.
 
-普通响应在解析前核对完整文档。SSE 从首字节累计至每个事件的终止空行，包含注释和分隔符。恰好等长允许通过，越界单元不交付，已提交的前缀保留。`event: error` 在限内闭合时按协议错误处理，越界优先判定超限。取消和超时会中止读取。
+For a nonstreaming response, the client checks the entire document before parsing. For SSE, it counts bytes cumulatively from the first byte through the blank line that terminates each event, including comments and separators. An exact fit is allowed. The client withholds the unit that crosses the limit and preserves any committed prefix. An `event: error` that ends within the limit is a protocol error. If it crosses the limit, the size violation takes precedence. Cancellation and timeouts stop the read.
 
-[响应解析器](../internal/model/native/response.go)允许省略响应 `id`。显式声明必须是非空字符串，同次响应的所有声明必须一致。空串、`null`、非字符串或冲突会触发协议错误，已派发的尝试按预留估扣。只有唯一终态和完整协议中一次可核验的最终用量才能替代预留。SSE 的用量可以与终态同帧或紧随其后，并须收到 `[DONE]`。工具参数错误或本地审核拒绝仍保留已确认的用量。
+The [response parser](../internal/model/native/response.go) accepts an omitted response `id`. Every explicit value must be a nonempty string, and all values in one response must agree. An empty string, `null`, a non-string value, or conflicting IDs cause a protocol error. For a dispatched attempt, the kernel then charges the reservation as an estimate. Only a complete protocol exchange with a single terminal state and one verifiable final usage report can supersede the reservation. SSE usage may arrive in the terminal frame or immediately afterward. The client must also receive `[DONE]`. Confirmed usage still counts if tool arguments are invalid or local review rejects the response.
 
-文本达限和工具参数截断分别可用 `errors.Is(err, ports.ErrModelOutputLimit)` 和 `errors.Is(err, ports.ErrToolArgsTruncated)` 识别。两者均兼容 `ports.ErrModelTruncated`。若只知道响应不完整，不能据此推断工具调用或生成上限。详见[终态与回放](event-contract.md#output-truncation)。
+Use `errors.Is(err, ports.ErrModelOutputLimit)` for text that reaches its output limit and `errors.Is(err, ports.ErrToolArgsTruncated)` for truncated tool arguments. Both match `ports.ErrModelTruncated`. An incomplete response alone establishes neither that the model called a tool nor that it reached the generation limit. See [terminal states and replay](event-contract.md#output-truncation).
 
-## 审批和未知结果
+## Approvals and unknown outcomes
 
-1. 默认工具按非幂等写入处理，未配置 `Policy` 时拒绝。组内有需要审批的调用时，先记录整组及绝对期限，原子暂停并放弃写权。原句柄仅可显式排队或取消。
-2. 可信界面从 `ReplayView.Pending` 读取完整参数、引用和期限。配置 `AuthorizeControl` 后用独立命令 ID 提交 `Approve` 或 `Reject`，`Reference` 取自待审批组。普通模型输入不能审批。重启后可用 `CancelPaused` 和原输入命令 ID 独立取消仍待审的轮次，期限已到时按超时处理。
-3. 决议在新写租约下提交。批准后逐调用重查权限。拒绝时闭合该组，不派发工具。等待期限默认 24 小时，单进程使用定时器，重启后在首次 `Resume` 或处理决议时复核原期限。到期不重调模型。控制回执只确认决议，原轮结果用 `Replay` 查询。
-4. 恢复时已经记录的结果直接使用。已派发且结果未知的写操作标为 `needs_verification`，阻止新输入。宿主应当核实外部状态并保留证据，释放当前写句柄后，针对 `ReplayView.Unverified` 的每个引用发送 `VerifyOutcome`，以 `Evidence` 提供非空证据标识。加密日志保留证据标识、核验主体、结论和摘要。核验不重跑工具，也不重写历史。外部系统仍需自行保证幂等性。
-5. 模型尝试超预留时，在 `ReplayView.BudgetReviews` 按尝试 ID 保存原用量、差额与入账状态。释放现有写句柄后，通过 `ReconcileBudget` [提交核账证据](approvals.md)。未入账、证据不足或余额耗尽时仍阻断。核清后保留原回执，允许新命令重新预检。工具核验与核账互不替代。
+1. By default, the kernel treats tools as non-idempotent writes and denies them without a configured `Policy`. If any call requires approval, the kernel records the entire group and its absolute deadline, atomically pauses the turn, and releases write access. The original handle can then only queue input explicitly or cancel.
+2. A trusted interface reads the full arguments, reference, and deadline from `ReplayView.Pending`. Once `AuthorizeControl` is configured, submit `Approve` or `Reject` with a separate command ID and the `Reference` from the pending group. Ordinary model input cannot grant approval. After a restart, use `CancelPaused` with the original input command ID to cancel a turn still awaiting approval without a handle. If the deadline has passed, the turn times out.
+3. The kernel commits the decision under a new write lease. After approval, it rechecks permissions for each call. Rejecting the group closes it without dispatching tools. The default waiting period is 24 hours. A running process uses a timer. After a restart, the runtime rechecks the original deadline on the first `Resume` or when processing a decision. Expiration does not call the model again. The control receipt confirms only the decision. Use `Replay` to check the original turn's outcome.
+4. Recovery reuses recorded results. A dispatched write with an unknown outcome puts the session in `needs_verification` and blocks new input. The host should check the external state and retain evidence. Release the current write handle, then submit `VerifyOutcome` for each reference in `ReplayView.Unverified`, supplying a nonempty evidence ID in `Evidence`. The encrypted log preserves the evidence ID, verifying principal, conclusion, and digest. Verification neither reruns the tool nor rewrites history. External systems remain responsible for idempotency.
+5. If model usage exceeds a reservation, `ReplayView.BudgetReviews` stores the original usage, variance, and booking status by attempt ID. Release the existing write handle, then use `ReconcileBudget` to [submit evidence for reconciliation](approvals.md). Unbooked usage, insufficient evidence, or an exhausted balance keeps the session blocked. Successful reconciliation preserves the original receipt and allows new commands to undergo preflight checks. Tool verification and budget reconciliation address separate blocks.
 
-## 日志和适配器
+## Logs and adapters
 
-内置 `SessionLog` 为单机实现，使用本地文件锁、30 秒租约和每 10 秒续租。进程间按数据目录互斥。同一存储实例支持不同会话。`DataDir` 和 `KeyDir` 使用独立、互不包含的绝对路径，目录权限 `0700`，文件 `0600`。租户和会话 ID 为 1 到 160 个 ASCII 字母、数字或 `_-.`，排除 `.` 和 `..`。
+The built-in `SessionLog` runs on a single machine. It uses local file locks and a 30-second lease renewed every 10 seconds. Processes have mutually exclusive access to a given data directory. A single store instance can serve multiple sessions. `DataDir` and `KeyDir` must be distinct absolute paths, with neither directory inside the other. Directory permissions are `0700` and file permissions are `0600`. Tenant and session IDs must contain 1 to 160 ASCII letters, digits, or characters from `_-.`. The names `.` and `..` are reserved.
 
-- 日志文件为 `DataDir/sessions/<tenant>/<session>.jsonl`，代次保存在同目录 `.epoch`。`KeyDir/<tenant>/<session>.key` 保存独立的随机密钥。
-- 格式 1 每批包含批头、按序加密的事件、批尾。事件使用 AES-256-GCM，绑定会话与批内位置。校验事件载荷与批次摘要，写入同步完成后才确认。完整行损坏、非法序号、未知必需事件和密钥缺失均拒绝继续。
-- 存储读取游标只能为 0 或批尾。`Subscribe` 支持批内游标，先补拉再等待，按 `Seq` 去重。`Subscription.Next` 限一个读取者，调用者负责关闭。
-- 只读打开忽略未完整提交的尾批。恢复写入时才截断撕裂尾部。首次创建中断可能遗留尚未发布的密钥或代次文件。同名创建会拒绝覆盖，请核对备份或选用新会话 ID。
-- 自定义 `SessionLog` 必须验证租户、租约、代次、预期批尾和批次完整性。`Create` 原子提交初始批次并返回写权，`OpenRead` 提供只读快照。需要审批暂停、取消或核验时须支持 `AtomicWriter.Commit` 将事件与释放写权一起提交。
-- 当前快照读取需要将完整会话载入内存。SSE 支持分帧交付，启用整条审核时使用有界加密缓冲。没有分布式协调、自动横向重试或不受信代码沙箱。可继续改进的方向见[任务清单](roadmap.md)。
+- The log lives at `DataDir/sessions/<tenant>/<session>.jsonl`. A `.epoch` file in the same directory stores the lease epoch. `KeyDir/<tenant>/<session>.key` holds a separate random key.
+- In format 1, each batch contains a header, an ordered sequence of encrypted events, and a trailer. AES-256-GCM binds each event to its session and position in the batch. The store verifies event payloads and the batch digest and acknowledges a write only after syncing it. Corrupt complete lines, invalid sequence numbers, unknown required events, and missing keys all prevent further processing.
+- Storage read cursors must be 0 or at the end of a batch. `Subscribe` accepts a cursor inside a batch and catches up before waiting for new events. Deduplicate by `Seq`. Only one reader may call `Subscription.Next` at a time. The caller closes the subscription.
+- Opening a log for read-only access ignores an incompletely committed final batch. Only recovery for writing truncates a torn tail. An interrupted initial creation may leave an unpublished key or epoch file. The kernel refuses to overwrite it when creating a session with the same name. Check backups or choose a new session ID.
+- A custom `SessionLog` must validate the tenant, lease, epoch, expected batch boundary, and batch integrity. `Create` atomically commits the initial batch and returns write access. `OpenRead` provides a read-only snapshot. For approval pauses, cancellation, or verification, the store must support `AtomicWriter.Commit` to commit events and release write access in the same operation.
+- Snapshot reads currently load the entire session into memory. SSE supports delivery by frame and uses a bounded encrypted buffer for whole-response review. The kernel provides no distributed coordination, automatic retries across instances, or sandbox for untrusted code. See the [roadmap](roadmap.md) for possible improvements.
 
-## 交付、恢复和计量
+## Delivery, recovery, and metering
 
-- 收件箱在加密日志中保存经过输入过滤的正文。首次领取由会话内命令 ID 和领取序号标识。新输入在预检完成后和逻辑请求一起接纳。未接纳的领取在恢复时显式丢弃并留痕。忙时普通输入返回 `ErrBusy`，明确指定的追加指令按步领取，后续输入在自然结束时开启新轮。取消默认清空未领取输入。
-- 发起调用取得本命令的持久回执。后续轮次的阻塞或失败不会替换该结果。内置 HTTP 配合本地存储且无发现、观察、分支或上下文回调时，交接可等到领取后的首次本地提交，不等待下一次模型响应。若要观察某个排队命令的终态，应订阅其 `command/executed` 后回放。Dispose 仍等待执行者退出。
-- 保存规范逻辑请求、可见工具版本、原始 HTTP 正文、输出策略快照和摘要。它们内联于加密批次，无需管理游离的外部正文文件。批次持久化后重读两层记录。原生 HTTP 按尝试解析凭据，校验失败则不发网，按[事件契约](event-contract.md)释放该次预留。校验通过后重新核对权限和取消状态，提交发送许可，传输前再次核权。外部适配器仍在调用前记录发送许可，受信适配器可独立提交[终态用量](event-contract.md#adapter-meter)。外部存储可选用[条件接管与前缀验证](event-contract.md#external-storage)，旧存储继续完整重读。
-- 默认逐帧和整条均审计。配置 `FilterFrame` 执行逐帧检查，按 UTF-8 边界即时提交，每帧最多 8 KiB。配置 `FilterOutput` 时先在内存用临时密钥加密分片，默认密文上限 1 MiB。两者可组合。整条放行后帧、锚点、审核和结算同批提交。拒绝、检查不可用和超限均关闭本轮。断流以已提交前缀构建中断锚点。
-- 单轮活动上限默认 30 分钟，等待审批不计时。工具并行上限默认为 10。每步默认最多尝试 3 次，仅零帧、无锚点、无已声明调用、可重试原因和剩余预算同时满足时允许再次尝试。冻结逻辑记录不变，每次尝试分别计量。网络中断、429、5xx 可走退避或显式备用模型。未知计费默认不自动重发，只有宿主配置 `RetryUnknown` 才放宽这一条件。
-- `Price` 按每 token 的整数微币种单位配置，需要计价来源。每次预留按正文长度和最大输出计量。完整用量优先，缺失用量保守扣除预留，未派发则释放。`EstimatedAttempts` 标明待对账数量。下一步的资源反馈随逻辑请求冻结，缓存和未配置的价格显示为未知。观测回调仅获得 ID、事件名、计量和时长，必须快速返回且不得重入内核。
-- 商定接口和新字段详见 [公开选项](../api/api.go) 和 [执行端口](../api/ports/execution.go)。日志没有独立预写对象，保留期与会话一致。聚合统计、历史版本核对见[验证说明](standalone.md)。对无法解释的锚点或缺失同批约束的历史，恢复拒绝写入，错误可用 `errors.Is(err, ports.ErrManualRepair)` 判断。
+- The inbox stores filtered input in the encrypted log. The session's command ID and claim sequence number identify the first claim. After preflight checks, the kernel admits new input with the logical request. Recovery explicitly discards claimed input that was never admitted and records the discard. Ordinary input to a busy session returns `ErrBusy`. The runtime claims explicit steering instructions at step boundaries and starts a new turn for follow-up input when the current turn ends naturally. Cancellation clears unclaimed input by default.
+- The caller receives a durable receipt for its own command. A later turn that blocks or fails cannot replace that result. With native HTTP and local storage, if there are no discovery, observer, fork, or context callbacks, handoff can finish at the first local commit after the claim without waiting for the next model response. To observe a queued command's terminal state, subscribe to its `command/executed` event and replay the session afterward. `Dispose` still waits for the worker to exit.
+- The kernel stores the canonical logical request, visible tool versions, raw HTTP body, output policy snapshot, and digests inline in encrypted batches. There are no separate body files to manage. After persisting the batches, the kernel rereads both layers of records. Native HTTP resolves credentials for each attempt. If validation fails, no network request is sent and the [event contract](event-contract.md) governs release of that attempt's reservation. After validation, the kernel rechecks authorization and cancellation, commits permission to send, then checks authorization again just before transmission. For external adapters, the kernel still records permission before invoking the adapter. Trusted adapters can report [terminal usage](event-contract.md#adapter-meter) independently. External stores can opt into [conditional takeover and prefix verification](event-contract.md#external-storage). Older stores continue to use full rereads.
+- By default, the kernel audits individual frames and the entire response. With `FilterFrame`, it checks each frame and commits it immediately at a UTF-8 boundary, up to 8 KiB per frame. With `FilterOutput`, it first encrypts chunks in memory using a temporary key. The default ciphertext limit is 1 MiB. The two filters can be combined. After whole-response approval, the kernel commits frames, anchors, review, and settlement in one batch. Rejection, unavailable checks, and limit violations all end the turn. If a stream breaks, the kernel builds an interruption anchor from the committed prefix.
+- A turn allows 30 minutes of active execution by default, excluding time spent waiting for approval. The default tool concurrency limit is 10. Each step allows up to 3 attempts by default. A retry requires zero frames, no anchor, no declared calls, a retryable cause, and enough budget. The frozen logical record stays unchanged. Each attempt is metered separately. Network interruptions, 429 responses, and 5xx responses may trigger backoff or an explicitly configured fallback model. By default, uncertain charges prevent automatic retries. Only the host's `RetryUnknown` option relaxes this restriction.
+- `Price` specifies an integer number of millionths of a currency unit per token and requires a pricing source. Each reservation accounts for the body length and maximum output. Complete usage takes precedence. Missing usage incurs the full reservation as a conservative estimate, while an undispatched attempt releases it. `EstimatedAttempts` counts attempts awaiting reconciliation. The kernel freezes resource feedback for the next step with the logical request. Cache information and unconfigured prices appear as unknown. Observer callbacks receive only IDs, event names, measurements, and durations. They must return promptly and must not reenter the kernel.
+- See the [public options](../api/api.go) and [execution ports](../api/ports/execution.go) for the interfaces and new fields. The log has no separate write-ahead objects. Records share the session's retention period. See [verification](standalone.md) for aggregate statistics and comparisons against earlier versions. Recovery refuses writes if it cannot interpret an anchor or if required records are missing from the same batch. Check for this condition with `errors.Is(err, ports.ErrManualRepair)`.
 
-## 执行边界
+## Execution boundaries
 
-`Discover` 每步只能缩小已注册集合，执行前再校验。工具的完整脱敏结果保存在加密日志，默认超过 8 KiB 只把前缀和内容摘要交给模型。回放事件由可信宿主保管。详情见[审批及核验](approvals.md)。
+At each step, `Discover` can only narrow the registered tool set. The kernel checks the selection again before execution. The encrypted log retains the full redacted tool result. By default, when the result exceeds 8 KiB, the model receives only a prefix and a digest of the content. The trusted host is responsible for safeguarding replayed events. See [approval and verification](approvals.md).
 
-审查过的 Go 函数可以在进程内运行。外部程序使用 `Isolated`、`Provider` 和 `IsolationCheck`，预检及运行时均要求宿主证明并实施相应能力。内核只接受受限配置，拒绝相对工作目录、符号链接、非显式网络目的地、敏感环境和无资源边界的执行。没有默认执行任意系统命令的路径。测试中的合成执行器用于验证端口约束，部署实际外部工具之前还需对执行器的系统隔离能力进行单独验证。
+Reviewed Go functions can run in process. External programs use `Isolated`, `Provider`, and `IsolationCheck`. The host must demonstrate and enforce the required capabilities during both preflight and execution. The kernel accepts only constrained configurations. It rejects relative working directories, symbolic links, unspecified network destinations, sensitive environment variables, and execution without resource limits. There is no default path for running arbitrary system commands. The synthetic executors in the tests verify port constraints. Before deploying real external tools, separately verify that the executor enforces system isolation.
 
-## 分支与上下文
+## Branches and context
 
-[会话分叉](fork.md)通过已有控制入口创建独立日志，子分支只引用父前缀。授权回调在读取祖先前运行。
-[上下文管理](context.md)由投影层根据来源重建模型视图，唯一写者决定是否在步骤之间提交变更。工具只能读取授权范围或提出建议。请求层按实际报文校验路由窗口，发送前仍重读持久证据。宿主可通过可选的 `api.ContextEditor` 提交或撤回工具组及[跨轮文本摘要](context.md#text-summaries)。文本摘要按会话启用，由宿主生成并独立计量，内核校验权限、来源和实际窗口。原有运行时和句柄接口不增加必选方法。
+[Session forks](fork.md) create independent logs through the existing control interface. A child branch references only a prefix of its parent. Authorization callbacks run before the kernel reads ancestors.
+For [context management](context.md), the projection layer rebuilds the model view from source records. The sole writer decides whether to commit changes between steps. Tools can only read within their authorized scope or propose changes. The request layer checks the actual payload against the route's context window and rereads persisted evidence before sending. Hosts can use the optional `api.ContextEditor` to apply or revert edits to groups of tool calls and results, and submit or withdraw [cross-turn text summaries](context.md#text-summaries). Text summaries are enabled per session. The host generates and meters them separately. The kernel verifies permissions and sources, then checks that the actual request fits the window. Existing runtime and handle interfaces require no new methods.

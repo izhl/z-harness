@@ -1,25 +1,27 @@
-# 公开包与导入检查
+# Public packages and import checks
 
-在模块根目录执行以下检查。只使用当前 Go 工具链和标准库。
+[z-harness](../README.md) · English · [简体中文](zh_CN/architecture-checks.md)
+
+Run the checks from the module root. They use only the current Go toolchain and the standard library.
 
 ```sh
 GOWORK=off GOPROXY=off go test -count=1 -v ./internal/architecture
 ```
 
-[依赖方向检查](../internal/architecture/dependencies_test.go)用 Go 语法树读取所有平台的生产源码，包括当前平台未启用的构建文件。普通子包属于相同实现层，跨层直接导入按 `edges` 表核对。新增包或调整依赖方向时，先核对设计和反例，再更新表格。Go 编译器负责实际构建目标的循环导入检查。
+The [dependency check](../internal/architecture/dependencies_test.go) parses Go syntax trees for production code on all platforms, including files excluded from the current build. Ordinary subpackages belong to the same implementation layer as their parent. The check compares direct imports across layers against the `edges` table. Before adding a package or changing the direction of a dependency, review the design and negative test cases, then update the table. The Go compiler checks for import cycles on the actual build target.
 
-| 来源 | 可直接依赖的模块内包 |
+| Importing package or layer | Direct dependencies allowed within this module |
 | --- | --- |
-| `api/ports` | 无 |
+| `api/ports` | None |
 | `api` | `api/ports` |
-| 根包 | `api`、`internal/agent` |
-| 命令行与示例 | 根包和两个公开 API 包 |
-| 存储、沙箱、凭据 | `api/ports` |
-| 请求和投影 | 请求可引用投影和事件。投影可引用事件。两者都可使用端口。 |
-| 执行循环 | 负责组合公开契约与模型、工具、策略、存储等内部实现 |
+| Root package | `api` and `internal/agent` |
+| CLI and examples | The root package and both public API packages |
+| Storage, sandbox, credentials | `api/ports` |
+| Requests and projections | Requests may import projections and events. Projections may import events. Both may import ports. |
+| Agent loop | Combines public contracts with internal implementations for models, tools, policy, storage, and other services. |
 
-检查还会定位与 `api/ports` 中 `errors.New` 重复的字面量。重新创建相同文本的错误会破坏 `errors.Is` 的身份比较。调用方应复用公开哨兵，按需用 `%w` 包装。动态构造的错误和第三方行为仍需端口测试。
+The check also flags string literals that duplicate messages passed to `errors.New` in `api/ports`. Creating a new error with the same message breaks identity checks with `errors.Is`. Reuse the public sentinel errors and wrap them with `%w` as needed. Port tests must still cover dynamically constructed errors and third-party behavior.
 
-[签名检查](../internal/architecture/signatures_test.go)在关闭工作区和工具链下载的条件下读取当前平台的编译器导出数据。它通过 `go/types` 检查根包、`api` 与 `api/ports` 的导出对象，包括推导类型、指针方法、嵌入接口、别名、回调及泛型约束。标准库的公开命名类型可以直接使用。模块内类型必须公开、可访问，结构字段与接口方法须允许外部构造或实现。
+The [signature check](../internal/architecture/signatures_test.go) reads compiler export data for the current platform with workspace mode and toolchain downloads disabled. It uses `go/types` to inspect exported objects in the root package, `api`, and `api/ports`, including inferred types, pointer methods, embedded interfaces, aliases, callbacks, and generic constraints. Public named types from the standard library are allowed. Types from this module must be exported and accessible. Struct fields and interface methods must allow external callers to construct values or implement interfaces.
 
-测试内含反向导入、内部包类型、不可见字段和方法等拒绝样本。使用 `-count=1` 可以让新增源码参与本次检查。独立模块导入、错误身份和真实构建产物的验证见[外部消费检查](standalone.md)。
+Negative tests cover imports in the wrong direction, types from internal packages, and inaccessible fields and methods. Use `-count=1` to include new source files in the check without reusing cached test results. For independent module imports, error identity, and verification of actual build artifacts, see [standalone verification](standalone.md).

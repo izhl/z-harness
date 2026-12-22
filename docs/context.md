@@ -1,10 +1,12 @@
-# 控制模型每次看到的内容
+# Control what the model sees on each request
 
-会话日志保留规范历史和已交付内容。模型请求可以使用较短的工具结果，或由宿主提交已闭合旧问答的摘要。两者共用同一份追加日志。默认不注册上下文工具、不发起摘要推理。只读回放无需模型或分词服务。
+[z-harness](../README.md) · English · [简体中文](zh_CN/context.md)
 
-## 配置一次请求的上限
+The session log preserves the canonical history and everything delivered to the caller. Model requests can use shorter tool results or summaries the host supplies for completed turns. Both kinds of edits use the same append-only log. By default, the runtime registers no context tools and makes no inference calls to generate summaries. Read-only replay requires neither a model nor a tokenization service.
 
-在调用 `core.New` 之前配置已有的 `api.Options`。这个例子限制模型实际发送的 JSON 字节数，在达到上限的 85% 时尝试缩短较早的工具组。
+## Set limits for a single request
+
+Configure the existing `api.Options` before calling `core.New`. This example caps the size in bytes of the actual JSON sent to the model. At 85% of the limit, the runtime tries to shorten older groups of tool calls and results.
 
 ```go
 cfg.Window = ports.Window{
@@ -13,25 +15,25 @@ cfg.Window = ports.Window{
 cfg.Context.KeepRecent = 2
 ```
 
-- `Window.Tokens` 限制单次窗口。可用输入为 `Tokens - MaxTokens - Margin`。自定义适配器可实现 [ports.TokenCounter](../api/ports/window.go)，在本地按最终报文和服务端模板计量。无法确定上界时返回 `ErrWindowUnknown`，不发请求。仅当宿主能保证字节数覆盖全部输入 Token 时，才可显式设置 `ByteUpperBound`。只配置 `MaxBytes` 或关闭单次窗口也会使用计量器。精确计量优先，缺测时仅在已声明可信上界的路由使用字节数。
-- 显式设置 `TokenBudget`、`MaxTurnTokens` 或 `MaxCostMicros` 即启用硬预算。因硬预算缺少可信输入上界而拒发时，错误同时匹配 `ErrLimit` 和 `ErrWindowUnknown`。均未显式指定时，保留原有 1,048,576 的本地资源保护阈值。缺少计量的默认模式按字节估算，不提供费用保证。无可靠实测用量的已发送请求按预留保守结算。
-- 重试复用同一逻辑请求，备用路由按自身报文重新计量。`FailoverWindow` 留空沿用主路由限制。备用路由装不下相同输入就停止。两路共用 `Price`，宿主应提供对两路都成立的计价上界，无法保证时不要配置该备用路由。
-- 每个新逻辑请求在接纳用户消息前用最终报文试算会话、单轮及费用预算。被拒的领取项单独闭合，后续消息、已有历史与实际费用保留。试算不扣款，每次真实尝试单独预留。
-- 订阅 `request/failed` 可核对路由、窗口、读数、版本、价格与剩余额度。`preflight.stage` 区分逻辑序列化、适配器准备、报文、路由窗口和预算。逻辑请求与完整报文各限 8 MiB，检查时尚未分词。逻辑层提前停止或准备失败时 `wire_bytes=-1` 表示没有完整报文，失败证据仅保留已知长度、摘要及判定依据。
-- 适配器在 Prepare 返回无效报文、确定性协议或配置错误（含 `ErrModelTooLarge`）时记 `prepare_failed`，不派发。取消、超时和传输失败保留各自原因。响应超限记 `response_too_large`，策略缓冲超限记 `output_buffer_exceeded`。原生客户端对 HTTP 400 最多读取 64 KiB 且受响应上限约束，仅在完整 JSON 明确给出 `error.code=context_length_exceeded` 时按输入超窗处理。HTTP 413 沿用输入超窗分类。其余状态先检查已知长度，包含 429 和 5xx。读取未知长度成功响应时最多取上限加一字节。多读的一字节仅用于发现越界。整份普通响应或 SSE 事件结束空行必须在限内才会交给本地审核，已提交的合法前帧保留。上述失败均不重试，已发送尝试照常结算。
-- 原生响应仅在有效终态接受本次完整计量。流式还须收到 `[DONE]`，用量可在终态或随后的唯一计量帧给出。工具参数字符串非法或不符合对象约束、拒绝交付、撤权、取消或 `length` 截断都不退回已确认的费用。未闭合、重复、缺项或无效的用量无法替代预留。全零沿用未知语义。普通外部适配器的失败返回值不作为可信用量。实现[独立终态计量](event-contract.md#adapter-meter)后，可在失败时提交可核对的本次用量。
-- 同一主路由重试时按冻结报文、计量方法和读数核对有效报价。不一致时记录 `metering_conflict` 与旧终因，停止重试并保留未领取输入。换路按实际备用路由另作报价。
-- 账本累计 Token 和微单位费用各最多 2⁶²，即使未设置业务费用上限也受此约束。可信用量超出预留时暂停会话，按 `budget/reconciliation-required` 核对真实用量、差额和入账标记。能表示时按实入账，无法表示时不写虚假结算。
-- `TriggerPercent` 为零时只在超限时触发。设置 `Context.ExcerptBytes` 可主动截取长结果。按压力整理或开启工具且未指定片段长度时，默认取前 256 字节，截点保持 UTF-8 完整。每个片段另附定位符。若保护内容仍超窗则返回 `ErrModelTooLarge`。外层请求仍受 8 MiB 保护上限约束。
-- 使用 `Profile` 标明数据域、适配器与回调语义版本，并用 `Revision` 标明计量和模板版本。配置变化后新建会话，旧会话按原配置恢复。
+- `Window.Tokens` caps the context window for one request. The available input capacity is `Tokens - MaxTokens - Margin`. Custom adapters can implement [ports.TokenCounter](../api/ports/window.go) to count tokens locally using the final payload and the server's template. If the runtime cannot establish an upper bound, it returns `ErrWindowUnknown` without sending the request. Set `ByteUpperBound` explicitly only if the host can guarantee that the byte count covers every input token. The runtime uses the counter even when only `MaxBytes` is set or the per-request window is disabled. Exact counts take precedence. If unavailable, byte counts serve as a fallback only on routes that declare a trusted upper bound.
+- Explicitly setting `TokenBudget`, `MaxTurnTokens`, or `MaxCostMicros` enables a hard budget. If the runtime refuses to send because a hard budget requires a trusted input bound and none is available, the error matches both `ErrLimit` and `ErrWindowUnknown`. With all three unset, the existing local resource limit of 1,048,576 remains in effect. Without metering, the default mode estimates usage from bytes and provides no cost guarantee. If reliable usage is unavailable after dispatch, the runtime conservatively charges the full reservation.
+- Retries reuse the same logical request. The failover route measures its own payload. An empty `FailoverWindow` inherits the primary route's limits. If the same input cannot fit on the failover route, processing stops. Both routes share `Price`. The host must supply an upper bound on pricing that holds for both routes. Leave the failover route unconfigured if you cannot guarantee this.
+- For each new logical request, the runtime checks the final payload against the session, turn, and cost budgets before admitting the user message. A rejected claim closes separately, preserving later messages, existing history, and actual charges. This preview incurs no charge. Each actual attempt gets its own reservation.
+- Subscribe to `request/failed` to inspect the route, window, measurements, versions, pricing, and remaining allowance. `preflight.stage` distinguishes logical serialization, adapter preparation, wire payload, route window, and budget checks. The logical request and the complete wire payload each have an 8 MiB limit, checked before tokenization. If logical processing stops early or preparation fails, `wire_bytes=-1` indicates that no complete payload exists. Failure evidence retains only known lengths, digests, and the basis for the decision.
+- If the adapter's Prepare method returns an invalid payload or a deterministic protocol or configuration error (including `ErrModelTooLarge`), the runtime records `prepare_failed` and skips dispatch. Cancellation, timeouts, and transport failures retain their own reasons. An oversized response produces `response_too_large`. Exceeding the policy buffer produces `output_buffer_exceeded`. For HTTP 400 the native client reads at most 64 KiB, subject to the response limit, and classifies the input as exceeding the window only if complete JSON explicitly specifies `error.code=context_length_exceeded`. HTTP 413 retains the input window classification. For all other statuses, including 429 and 5xx, the client checks the length first if known. For a successful response of unknown length, it reads at most one byte beyond the limit, solely to detect overflow. The entire non-streaming response or the blank line terminating an SSE event must fit within the limit before the client passes the content to local review. Earlier valid frames already committed remain visible. These limit and preparation failures do not trigger retries. Dispatched attempts settle as usual.
+- The native client accepts complete usage for the current attempt only at a valid terminal state. A stream must also reach `[DONE]`. Usage may appear in the terminal frame or in a single subsequent usage frame. Invalid tool argument strings, arguments that fail the object constraint, a delivery refusal, revoked access, cancellation, or truncation with `length` never reverse confirmed charges. Usage from an unfinished response, duplicate readings, missing fields, or invalid values cannot replace a reservation. All-zero readings still mean unknown usage. The runtime does not trust usage returned with an error by a conventional external adapter. Adapters that implement [independent terminal metering](event-contract.md#adapter-meter) can supply verifiable usage for a failed attempt.
+- On a retry over the same primary route, the runtime checks the effective quote against the frozen payload, metering method, and readings. A mismatch records `metering_conflict` and the previous terminal reason, stops retries, and preserves unclaimed input. Switching routes produces a separate quote for the actual failover route.
+- The ledger caps cumulative tokens and cumulative cost in micro-units at 2⁶² each, even without an application-level cost limit. Trusted usage above the reservation pauses the session. Inspect `budget/reconciliation-required` for actual usage, the variance, and whether the charge was booked. The runtime books the actual amount when it can represent it. It never records a fictitious settlement for an amount it cannot represent.
+- A zero `TriggerPercent` triggers compaction only after a limit is exceeded. Set `Context.ExcerptBytes` to shorten long results proactively. If pressure triggers compaction or context tools are enabled and no excerpt length is set, the default is the first 256 bytes, ending on a UTF-8 character boundary. Each excerpt includes a locator. If protected content still exceeds the window, the runtime returns `ErrModelTooLarge`. The 8 MiB safety limit still applies to the outer request.
+- Use `Profile` to identify the data domain and the versions of the adapter and callback semantics. Use `Revision` to identify the metering and template versions. Start a new session after a configuration change. Recover existing sessions with their original configuration.
 
-## 查看、提案与撤回
+## Inspect, propose, and revert changes
 
-`rt.Replay` 返回的 `Messages` 保留最初提交的消息。启用上下文配置、授权回调或已有视图证据时，`Context.Messages` 给出当前派生视图，`Context.References` 按原消息下标提供工具引用。`Context.Evidence` 是最近一次冻结的主路由读数，后续编辑不会改写它。零配置旧日志保持原输出。
+The `Messages` returned by `rt.Replay` preserve the originally committed messages. If context settings or authorization callbacks are enabled, or the log contains view evidence, `Context.Messages` shows the current derived view and `Context.References` maps original message indices to tool references. `Context.Evidence` holds the most recently frozen primary route measurements. Later edits leave them intact. Older logs with zero-value settings retain their original output.
 
-新请求先按当次工具、反馈和待接纳输入试算整理结果。若整理增加压力、超出限制或丢失授权，放弃提案并留存决策。提交成功后再从已提交历史构建报文，复测后方可派发。空闲会话编辑只对当时已有历史预演，新一轮仍单独检查。
+Before admitting input for a new request, the runtime previews compaction with the current tools, feedback, and pending input. If compaction increases pressure, exceeds a limit, or loses authorization, the runtime discards the proposal and records the decision. After a successful commit, it rebuilds the payload from committed history and checks it again before dispatch. Edits to an idle session preview only the history available at the time. The next turn gets its own checks.
 
-使用 [api.ContextEditor](../api/context.go) 对空闲会话提交条件编辑。宿主提供 `AuthorizeContext` 核验当前主体、来源、版本、操作和范围。下面的 `i` 为选定的历史工具消息下标。
+Use [api.ContextEditor](../api/context.go) to submit a conditional edit to an idle session. The host supplies `AuthorizeContext` to check the current principal, source, version, operation, and range. In the example, `i` is the index of the selected tool message in the history.
 
 ```go
 editor, ok := h.(api.ContextEditor)
@@ -44,32 +46,32 @@ if err != nil {
 }
 _, err = editor.EditContext(ctx, ports.ContextEdit{
     ExpectedSeq: v.LastSeq, BaseVersion: v.Context.Version,
-    Reference: v.Context.References[i], Summary: "已核对库存，剩余 3 本。",
+    Reference: v.Context.References[i], Summary: "Stock checked. 3 books left.",
 })
 return err
 ```
 
-撤回时重新回放，传入新的 `ExpectedSeq` 和 `BaseVersion`，改用 `RevertsSeq: v.Context.LastEdit`，不传 `Reference`、`Turns`、`Summary` 和 `Meter`。只允许补偿本分支最近一次尚未撤回的变更。补偿追加新版本，被恢复的组不再自动缩短，仍可显式提交新提案。遇到冲突先重新回放并检查用户更正。拒绝记录也可能推进批尾。宿主等待授权或预演期间若批尾改变，旧编辑不得对新一轮追加拒绝记录。
+To revert, replay again and pass fresh values for `ExpectedSeq` and `BaseVersion`. Set `RevertsSeq: v.Context.LastEdit` and omit `Reference`, `Turns`, `Summary`, and `Meter`. You can revert only the most recent unreverted change on this branch. The compensating edit appends a new version. The runtime no longer shortens the restored group automatically, but you can submit another explicit proposal. On conflict, replay first and check for user corrections. A rejection record can also advance the end of the log. If the last batch changes while the host waits for authorization or a preview, the stale edit cannot append a rejection to the new turn.
 
-**自动整理。** 先排除受保护或无整理权的完整组，按预计净减量和历史次序选取候选。按当前受压项预演单组和互补组，保留前八组以外的候选。失败时从已选集合反向剔除拖累组，并按需补入可缓解另一项压力的组。
+**Automatic compaction.** The runtime excludes whole groups that are protected or lack permission for compaction, then selects candidates by estimated net savings and chronological order. It previews individual groups and complementary combinations against the metrics under pressure, retaining candidates beyond the first eight groups. If the selection fails, it works backward through the selected set to remove groups that hurt the result and adds groups that relieve pressure on the other metric as needed.
 
-同时受字节和 Token 约束时，分别记录仍缺字节或 Token 的最佳实测组合。优先选剩余缺口较小、另一项余量较大的组合。两项读数相同则优先保留较早的原文。单删或补入一组仍未达标时，允许在这两组候选上再尝试一步。按组身份去重，最多预演 24 次，原文和提交后的最终复测单列。有限搜索不保证全局最优。
+When both bytes and tokens constrain the request, the runtime tracks the best measured combinations with a remaining byte shortfall and a remaining token shortfall separately. It favors combinations with a smaller shortfall and more headroom on the other metric. If both readings tie, it prefers to keep earlier content in its original form. If removing or adding one group still leaves the request over the limit, the runtime can try one more step on these two sets of candidates. It deduplicates by group identity and runs at most 24 previews. The original measurement and the final check after commit fall outside this count. This bounded search cannot guarantee a global optimum.
 
-**工具提案。** 只有无提案时才自动摘录。多提案、失效引用、无净减量、过期或无权提交均保留原视图和拒绝原因。恢复时依据已提交的工具组和拒绝事件继续，原视图超限仍按硬限拒绝。后续独立编辑重新校验版本与权限。
+**Tool proposals.** Automatic excerpting runs only when there is no proposal. Multiple proposals, invalid references, no net savings, stale proposals, or insufficient permissions all leave the original view intact and record the reason for rejection. Recovery proceeds from the committed tool groups and rejection events. If the original view still exceeds a hard limit, the runtime rejects the request. A subsequent independent edit checks the version and permissions again.
 
-触发整理的指标必须下降，所有硬限仍须满足。例如只有字节超窗时，允许引用增加少量 Token，前提是报文缩短且仍符合 Token 窗口和预算。主动整理时若没有压力，仍要求已配置的窗口指标与硬预算所用的输入 Token 各自减少。提交后从持久视图重新计量。
+The metric that triggered compaction must decrease, and every hard limit must still hold. For example, when only the byte window is exceeded, a reference may add a few tokens if the payload shrinks and still fits the token window and budget. For proactive compaction without pressure, each configured window metric and the input token count used by a hard budget must decrease. After commit, the runtime measures the persistent view again.
 
-**工具组保护范围。** 只缩短已闭合、获准且全为只读的旧工具组。默认保留最近一个助手步骤，可由 `KeepRecent` 增大。用户、系统、助手原文及调用配对均保留。审批、未决和被拒绝的组不参与整理。摘要最多 4096 字节，始终为不受信的 `tool` 内容，整组在原文和 JSON 编码后都要缩短。工具应先脱敏再返回内容，受信宿主负责保护日志和回放输出。
+**Protected tool groups.** Only older, complete, authorized groups consisting entirely of read-only tools can be shortened. By default, the most recent assistant step is protected. Increase `KeepRecent` to protect more steps. The original user, system, and assistant messages and all call/result pairings remain intact. Groups involving approval, pending work, or rejected calls are ineligible. Each summary is limited to 4096 bytes and always treated as untrusted `tool` content. The group as a whole must shrink both in raw form and after JSON encoding. Tools should redact sensitive information before returning results. The trusted host must protect the log and replay output.
 
 <a id="text-summaries"></a>
-## 长纯文本会话的跨轮摘要
+## Summaries across turns in long text-only sessions
 
-新建会话前启用 `cfg.Context.TextSummaries = true` 并配置 `cfg.AuthorizeContext`。无需注册上下文工具。内核不会自动生成摘要、发起额外请求或重发已拒绝的输入。宿主可在接近上限时主动整理，或在超窗失败后先整理，再用新命令 ID 提交需要继续处理的输入。
+Before creating the session, enable `cfg.Context.TextSummaries = true` and configure `cfg.AuthorizeContext`. You do not need to register context tools. The kernel never generates summaries automatically, makes extra requests for them, or resends rejected input. The host can compact proactively near a limit. After a window failure, it can compact first and then resubmit any input that still needs processing with a new command ID.
 
-- **选范围。** 只选已完成、单步、无工具的一问一答。`KeepRecent` 保护最近的完整文本轮次，默认一轮。系统提示、审批、工具组、中断前缀和未决历史不会成为文本候选。`Context.TextTurns` 的键是 `ReplayView.Messages` 中用户消息的下标。按原文顺序选连续的引用，每个引用覆盖一对问答。不能跨过工具组、拆开已生效的摘要或沿用其他分支与旧版本的引用。
-- **保留指令。** 默认只缩短助手回答，所有用户原文和更正按序保留。只有受信宿主在注入时将独立资料标为 `ports.InboxEntry{Text: data, Summarizable: true}`，才可连同该轮回答缩短。不能从客户端透传此标记，也不要标记混有目标、约束或更正的输入。Steering 禁止该标记。内核不推断文本语义。
-- **授权与计量。** 宿主按 `ContextAccess.Role`、原会话、事件序号和完整字节范围核验 `user` 与 `assistant`。启用后，已闭合文本问答在读取和继续使用时均须获准，即使尚未摘要或已撤回。宿主负责授权、生成和核实摘要。若使用外部模型，宿主须独立预留、计费并处理失败及恢复，禁用工具及递归摘要。内核只接收已完成的结果。
-- **提交。** 在空闲批尾使用 `EditContext`。下面的 `i` 是首轮原始下标，`summary` 是宿主依据两轮原文生成的本地摘要，`receiptID` 在本分支唯一。再次整理时重新回放，可以用更多原始问答完整覆盖上次摘要。
+- **Select a range.** Select only completed, single-step question-and-answer pairs with no tool calls. `KeepRecent` protects the most recent complete text turns, one by default. System prompts, approvals, tool groups, interrupted prefixes, and pending history are ineligible. The keys in `Context.TextTurns` are indices of user messages in `ReplayView.Messages`. Select consecutive references in their original order. Each covers one question and answer. A range cannot cross a tool group or split an active summary. References from other branches or earlier versions are invalid.
+- **Preserve instructions.** By default, only assistant replies can be shortened. The runtime preserves every user message and correction verbatim and in order. A trusted host can mark standalone source material as `ports.InboxEntry{Text: data, Summarizable: true}` at injection time so that both the material and its reply can be shortened. Never pass this flag through from a client or mark input that also contains goals, constraints, or corrections. Steering entries cannot carry the flag. The kernel does not infer the meaning of the text.
+- **Authorize and meter.** The host checks `user` and `assistant` access using `ContextAccess.Role`, the original session, the event sequence number, and the full byte range. Once enabled, reading and reusing completed text pairs requires authorization, even before summarization or after a revert. The host authorizes, generates, and verifies summaries. If it uses an external model, it must handle reservations, charges, failures, and recovery separately and disable tools and recursive summarization. The kernel accepts only completed results.
+- **Commit.** Call `EditContext` at the end of the latest committed batch while the session is idle. In this example, `i` is the original index of the first turn, `summary` is a summary the host generated locally from the original text of two turns, and `receiptID` is unique within the branch. Replay again before the next compaction. You can include more original pairs as long as the new selection covers the previous summary in full.
 
 ```go
 v, err := rt.Replay(ctx, tenant, id)
@@ -88,25 +90,25 @@ _, err = editor.EditContext(ctx, ports.ContextEdit{
 return err
 ```
 
-摘要限 4096 字节，以带 `[untrusted summary]` 标记的 `assistant` 消息进入派生视图。正文须净缩短，实际报文还须通过窗口、Token 与预算预演。若保留的指令或近期回答本身超限，仍会拒绝。`Context.Evidence` 仍代表上次冻结的请求，不能作为编辑后的新读数。
+A summary is limited to 4096 bytes and appears in the derived view as an `assistant` message marked `[untrusted summary]`. The edit must reduce the overall size of the text. The actual payload must also pass the window, token, and budget previews. If the preserved instructions or recent replies alone exceed a limit, the edit still fails. `Context.Evidence` describes the last frozen request. You cannot use it as a fresh measurement after an edit.
 
-本地整理只需凭据 ID。外部推理应同时填写 `Usage` 和 `CostMicros`。`Context.SummaryMeters` 仅记录本分支已采纳的凭据，撤回不退款，子分支不重复计费，主请求账本保持独立。未采纳提案的外部费用由宿主另行核对。撤回仍需通过原文的窗口检查。见[滚动整理样本](../test/text_summary_test.go)与[分叉撤权样本](../test/text_summary_fork_test.go)。
+For local compaction, the only metering information required is a receipt ID. For external inference, also supply `Usage` and `CostMicros`. `Context.SummaryMeters` lists only the receipts accepted on this branch. Reverting an edit does not refund charges, child branches incur no duplicate charges, and the main request ledger stays separate. The host must reconcile external costs for unaccepted proposals separately. A revert still requires the original text to pass the window checks. See the [rolling compaction example](../test/text_summary_test.go) and the [fork and revocation example](../test/text_summary_fork_test.go).
 
-## 让模型按需读回原文
+## Let the model read the original content on demand
 
-只有同时配置 `Context.Tools`、`Policy` 和 `AuthorizeContext` 才能使用以下工具。它们走普通工具的发现、参数检查、派发和结果账本。成功工具结果超过 `MaxToolResultBytes` 时，首次发送就附上 `[ref:…]`。即使截取长度小于 `ExcerptBytes` 也能按范围读回。模型只传 `ref:` 后的 64 个十六进制字符。引用绑定当前租户、数据域、分支、版本、来源事件及内容。内容摘要不能用于取回，引用也不能充当权限凭证。
+The following tools require `Context.Tools`, `Policy`, and `AuthorizeContext` together. They use the same discovery, argument checks, dispatch, and result ledger as ordinary tools. When a successful tool result exceeds `MaxToolResultBytes`, its first delivery already includes `[ref:…]`. Range readback works even if the excerpt is shorter than `ExcerptBytes`. The model passes only the 64 hexadecimal characters after `ref:`. Each reference is bound to the current tenant, data domain, branch, version, source event, and content. A content digest cannot retrieve data, and a reference grants no permission.
 
-| 工具 | 参数与结果 |
+| Tool | Parameters and results |
 | --- | --- |
-| `context_read` | `reference`、`offset`、`limit` 按 UTF-8 字节读取已保存的工具结果。每次从持久日志重建来源并授权，最多 4096 字节。越界、切断字符或来源失效时拒绝。 |
-| `context_propose` | `reference` 和 `summary` 提议替换完整旧组。`proposed` 仅表示收到提案。每步最多一条，多个成功提案一并拒绝。唯一写者在整组闭合后重新校验并决定是否提交。 |
+| `context_read` | `reference`, `offset`, and `limit` select a range of the stored tool result in UTF-8 bytes. Each call reconstructs the source from the persistent log and checks authorization. The limit is 4096 bytes per call. Out-of-bounds ranges, split characters, and invalid sources are rejected. |
+| `context_propose` | `reference` and `summary` propose a replacement for a complete older group. `proposed` acknowledges receipt only. A step can have at most one proposal. If several proposals succeed in one step, the runtime rejects them all. Once the whole group closes, the sole writer revalidates the proposal and decides whether to commit it. |
 
-`AuthorizeContext` 分开核验整理操作与读取权限。`summarize`、`revert`、`excerpt` 只批准对应操作。对普通结果生成摘要或摘录时，还要用 `read` 核验组内每个根来源。此时 `Offset` 为零，`Limit` 为过滤后原文的字节长度，可能超过单次 `context_read` 的 4096 字节上限。升级现有回调时须同时处理原文范围和按需读回的子范围。保留原会话配置即可重建旧日志，无需迁移。
+`AuthorizeContext` checks compaction and read permissions separately. `summarize`, `revert`, and `excerpt` authorize only the named operation. Creating a summary or excerpt of ordinary results also requires a `read` check for every root source in the group. In these checks, `Offset` is zero and `Limit` is the byte length of the original content after filtering. This can exceed the 4096-byte limit for one `context_read` call. When upgrading an existing callback, support both the full source range and subranges requested on demand. Keeping the original session configuration lets you reconstruct old logs without migration.
 
-回放、恢复、逐帧订阅、返回历史回执和后续派发都会重新检查读取权。补偿后仍须核验原来源。未启用回调的基础嵌入可继续自动摘录，已受控的会话不能通过删除回调解除限制。[分叉](fork.md)后用子会话引用，不能沿用父会话引用。动态撤权还应配置 `AuthorizeForkSource` 逐级复核祖先。整理不会删除完整结果，也不会省去发送前校验历史的读取成本。
+The runtime rechecks read access on replay, recovery, each subscription frame, delivery of historical receipts, and subsequent dispatch. It still checks the original source after a compensating edit. An embedded application without callbacks can continue to use automatic excerpts. Removing a callback cannot lift restrictions on an existing controlled session. After a [fork](fork.md), use the child session's references. Parent references no longer apply. For dynamic revocation, also configure `AuthorizeForkSource` to recheck each ancestor in turn. Compaction preserves the full results and still incurs the cost of reading history for validation before dispatch.
 
-分叉截点和已释放写者的订阅尾部可能早于父会话中的首次摘要。启用回调时，创建分叉、交付继承内容或排空旧订阅都会检查该前缀内可整理的普通工具结果。即使截点处尚无摘要，宿主也须允许这些来源的原文范围和已读回的子范围，才能交付历史内容。子会话不会载入截点之后的父消息。
+A fork point or the end of a subscription from a writer that has released its lease may precede the parent's first summary. With callbacks enabled, creating a fork, delivering inherited content, or draining an old subscription triggers checks on ordinary tool results eligible for compaction within that prefix. Even if there was no summary at the cutoff, delivering history requires the host to authorize the full ranges of these sources and any subranges previously read back. The child session never loads parent messages after the cutoff.
 
-取回始终基于工具输出过滤后的内容。若先从偏移 4500 读回 500 字节，再从这段结果的偏移 320 读回 9 字节，回调将看到原始工具的会话、消息序号、调用 ID 和从偏移 4820 开始的 9 字节。超出上一次取回范围的请求会直接拒绝。再次截取、整理和分叉保留这条映射。授权回调须支持并发和重复检查，不能依赖调用次数。读取权失效或回调缺失时，含已读回内容的会话会拒绝继续派发、回放和订阅交付。恢复授权后才能继续使用。
+Readback always uses the filtered tool output. Suppose a first read returns 500 bytes at offset 4500 and a second read requests 9 bytes at offset 320 within that result. The callback sees the original tool's session, message sequence number, call ID, and a 9-byte range starting at offset 4820. Requests outside the previous readback range are rejected immediately. Further excerpting, compaction, and forking preserve this mapping. Authorization callbacks must tolerate concurrent and repeated checks and cannot rely on the number of invocations. If read access lapses or a required callback is missing, a session containing material read back from a tool blocks further dispatch, replay, and subscription delivery until authorization is restored.
 
-可运行 `go test -count=1 -run 'Context|Audit' ./test ./internal/projection` 和 [外部嵌入测试](../examples/embed/history_test.go) 检查全过程。
+Run `go test -count=1 -run 'Context|Audit' ./test ./internal/projection` and the [external embedding tests](../examples/embed/history_test.go) to check the full flow.

@@ -1,14 +1,16 @@
 # z-harness
 
-一个可嵌入 Go 应用的单机 Agent 内核。它把输入、模型请求、工具调用、审批和结果写入同一份会话日志。应用可以订阅已提交事件，退出后恢复会话，或只读回放某次运行。
+English · [简体中文](README.zh_CN.md)
 
-**当前为公开开发版，尚未发布稳定版本。** 模块路径为 `github.com/izhl/z-harness`，根包名为 `core`。只有 Go 标准库依赖，无需外部服务即可运行下面的例子。内置文件存储支持 macOS 和 Linux。
+z-harness is a single-host agent runtime you can embed in a Go application. It records inputs, model requests, tool calls, approvals, and results in one session log. Your application can subscribe to committed events, resume a session after a restart, or replay a run without writing to the log.
 
-[MIT 许可证](LICENSE) · [ZIT 声明与独立协议](ZIT.md)
+**This is a public development preview. There is no stable release yet.** The module path is `github.com/izhl/z-harness` and the root package is named `core`. The runtime depends only on the Go standard library. The examples below work without external services. The built-in file store supports macOS and Linux.
 
-## 在本地试一次
+[MIT license](LICENSE) · [ZIT statement and separate agreement](ZIT.md)
 
-需要 Git 和 Go。`go.mod` 最低为 Go 1.24.0，CI 使用 Go 1.27.5 和 1.26.12。克隆仓库后，在模块根目录执行以下命令。
+## Try it locally
+
+You need Git and Go. The minimum Go version in `go.mod` is 1.24.0. CI uses Go 1.27.5 and 1.26.12. Clone the repository and run the example from the module root.
 
 ```sh
 git clone https://github.com/izhl/z-harness.git
@@ -17,28 +19,28 @@ export GOWORK=off GOTOOLCHAIN=local GOPROXY=off
 go build -o ./harness ./cmd/harness
 state=$(mktemp -d)
 ./harness demo --offline --dir "$state" --session notebook
-./harness resume --offline --dir "$state" --session notebook --command q2 --prompt '第二次输入'
+./harness resume --offline --dir "$state" --session notebook --command q2 --prompt 'Second input'
 ./harness replay --dir "$state" --session notebook
 ```
 
-`demo --offline` 使用确定性回显，适合检查安装。`resume` 在原会话中追加输入，省略 `--prompt` 时只做恢复。最后一条命令输出包含两轮消息和命令回执的 JSON。再次运行 `replay` 不会重新调用模型或写入事件。每次新建请使用不同的会话 ID。
+`demo --offline` uses a deterministic echo model so you can check your installation. `resume` adds input to the same session. Omit `--prompt` to recover the session without adding input. The last command prints JSON with the messages and command receipts for both turns. Running `replay` again makes no model calls and writes no events. Use a different ID for each new session.
 
-要从当前批尾另开一段对话，可用 [`harness fork`](docs/fork.md)。Go 应用可配置[窗口上限、受控读回和摘要撤回](docs/context.md)。分支需要祖先日志和密钥，视图整理保留原始历史。
+Use [`harness fork`](docs/fork.md) to branch from the end of the current batch. Go applications can configure [context window limits, controlled readback, and summary withdrawal](docs/context.md). A branch needs access to its ancestors’ logs and keys. Compacting the model’s view preserves the original history.
 
-要看模型选择工具、内核检查权限并将结果回传给模型，请运行嵌入示例。
+Run the embedding example to see the model choose a tool, the runtime check permissions, and the result go back to the model.
 
 ```sh
 go run ./examples/embed
-# 书架上有 3 本书。
+# The reply says in Chinese that there are three books on the shelf.
 go test -v ./examples/embed
 go run ./examples/replay
 ```
 
-[示例源码](examples/embed/main.go) 在回环地址启动临时 Chat Completions 端点，注册只读工具 `count_books`。测试还覆盖拒绝、截断、订阅和取消。示例只使用公开包，无需 API 密钥。
+The [example](examples/embed/main.go) starts a temporary Chat Completions endpoint on the loopback interface and registers a read-only tool called `count_books`. The tests also cover denial, truncation, subscriptions, and cancellation. The example uses only public packages and requires no API key.
 
-## 嵌入应用
+## Embed the runtime
 
-应用通过 `core.New(api.Options)` 构造运行时。[api](api/api.go) 定义生命周期，[api/ports](api/ports) 定义值类型、可替换端口和共享错误。最小调用如下，`dir` 为应用控制的绝对路径，`ctx` 来自调用方。
+Create a runtime with `core.New(api.Options)`. The [api](api/api.go) package defines its lifecycle. The [api/ports](api/ports) package defines value types, replaceable interfaces, and shared errors. In this minimal example, the caller supplies `ctx` and the application controls the absolute directory path `dir`.
 
 ```go
 func ask(ctx context.Context, dir string) (ports.CommandReceipt, error) {
@@ -58,24 +60,24 @@ func ask(ctx context.Context, dir string) (ports.CommandReceipt, error) {
 }
 ```
 
-- `Offline`、`HTTP`、`Model` 三选一。全部省略时只能回放。`Log` 可以替代两个本地目录。
-- `Inject` 等待本轮完成或暂停。等待超时后用相同命令 ID 重查，显式中止使用 `Cancel`。一个会话同时运行一轮。指定 `ports.Steering` 可在下一步追加输入，`ports.FollowUp` 在当前轮自然结束后开启新轮。
-- 只有受信宿主可以赋予工具和控制权限。默认拒绝执行工具，写工具还需要单独审批。不要把未审核代码注册为进程内工具。
-- `Subscribe` 按序号补发和跟随事件。订阅包含解密后的请求和参数，仅交给受信调用者。`Replay` 提供投影。`Dispose` 释放会话，`Close` 关闭运行时。
-- [执行与恢复契约](docs/architecture.md) 说明审批、去重、写入、失败恢复、端口责任与当前限制。
+- Choose one of `Offline`, `HTTP`, and `Model`. Omit all three for replay only. Supply `Log` in place of the two local directories to use a custom store.
+- `Inject` waits for the turn to complete or pause. If the wait times out, check again with the same command ID. Use `Cancel` to stop the turn explicitly. Each session runs one turn at a time. Use `ports.Steering` to add input at the next step or `ports.FollowUp` to start a new turn once the current one finishes naturally.
+- Only a trusted host can grant tool and control permissions. The default policy denies tool execution. Tools that write also require separate approval. Review code before registering it as an in-process tool.
+- `Subscribe` catches up from a sequence number and follows new events. Subscribers see decrypted requests and arguments, so restrict access to trusted callers. `Replay` returns the session projection. `Dispose` releases a session and `Close` shuts down the runtime.
+- The [execution and recovery contract](docs/architecture.md) covers approvals, deduplication, writes, failure recovery, port responsibilities, and current limits.
 
-## 使用自己的模型
+## Use your own model
 
-`run` 新建会话，接受 `--prompt` 或标准输入。配置完整路径和模型名。只有显式传入 `--use-env-key` 才会在请求时读取 `Z_HARNESS_API_KEY`。SSE 端点可加 `--stream`。下例需要已有本地服务。
+`run` creates a session and accepts input through `--prompt` or standard input. Provide the full endpoint URL and model name. The CLI reads `Z_HARNESS_API_KEY` at request time only when you pass `--use-env-key`. Add `--stream` for an SSE endpoint. The following example requires a running local service.
 
 ```sh
-printf '%s' '介绍一下这本书' | ./harness run --session book1 \
+printf '%s' 'Tell me about this book' | ./harness run --session book1 \
   --endpoint http://127.0.0.1:8080/v1/chat/completions --model local
 ```
 
-远程端点使用 HTTPS。请确认模型可接收这段历史及工具结果。CLI 默认把状态放在当前目录的 `.z-harness/`，可用 `--dir` 指定私有目录。数据与密钥分开存储，正式使用时应分开保护和备份。密钥遗失无法回放。
+Use HTTPS for remote endpoints. Check that you may share the session history and tool results with the model. The CLI stores state in `.z-harness/` under the current directory by default. Use `--dir` to choose a private directory. The runtime stores data and keys separately. Protect and back them up separately in deployment. Losing the keys prevents replay.
 
-## 独立构建与抽取
+## Build and extract the module independently
 
 ```sh
 go test -race ./...
@@ -83,11 +85,11 @@ go vet ./...
 python3 scripts/check-standalone.py
 ```
 
-最后一步需要 Python 3、Git 和 Go。脚本在临时目录检查模块与包依赖，编译 CLI，验证重启与回放，并通过临时文件代理运行独立的 `example.org/consumer`。验证提交快照时使用 `python3 scripts/check-standalone.py --commit HEAD`。临时版本仅用于本地验证。
+The last command requires Python 3, Git, and Go. In a temporary directory, the script checks module and package dependencies, builds the CLI, verifies restart and replay, and runs an independent `example.org/consumer` module using a temporary file-based Go module proxy. To check a committed snapshot, run `python3 scripts/check-standalone.py --commit HEAD`. The temporary version is for local verification only.
 
-详见[独立验收](docs/standalone.md)、[批次与旧格式](docs/log-compatibility.md)、[依赖检查](docs/architecture-checks.md)和[审批约定](docs/approvals.md)。
+See [standalone verification](docs/standalone.md), [batches and older log formats](docs/log-compatibility.md), [dependency checks](docs/architecture-checks.md), and [approvals](docs/approvals.md).
 
-可在本地提交后用 `git archive` 抽取完整模块。完整仓库包含 `go.mod`、`LICENSE`、独立声明 `ZIT.md`、源码及全部测试，包括根包场景测试目录 [test/](test/)。单独运行这组测试用 `go test ./test`。
+After committing locally, use `git archive` to extract the complete module. The repository includes `go.mod`, `LICENSE`, the separate `ZIT.md` statement, source code, and all tests. Run the root package scenarios in [test/](test/) separately with `go test ./test`.
 
 ```sh
 dest=$(mktemp -d)
@@ -95,14 +97,14 @@ git archive HEAD | tar -x -C "$dest"
 (cd "$dest" && python3 scripts/check-standalone.py --archive)
 ```
 
-使用方可以将完整模块放在自己的仓库里，保留原模块路径。若采用目录副本，仅在**使用方的主模块**声明对应版本和本地 `replace`。升级时以经过验证的完整目录替换，记录源提交及摘要，并在隔离环境复验。公共模块自身无 `replace`、`go.work` 或嵌套模块。
+You can keep a copy of the complete module in your repository with its original module path. For a directory copy, declare the version and local `replace` directive **only in the consuming application's main module**. To upgrade, replace the entire directory with a verified copy, record the source commit and checksum, and verify again in isolation. The public module contains no `replace` directives, `go.work` file, or nested modules.
 
-## 参与项目
+## Contribute
 
-从[可认领任务](docs/roadmap.md)选择一个合成样本或改进。请阅读[贡献指南](CONTRIBUTING.md)、[维护和发布规则](GOVERNANCE.md)、[安全报告方式](SECURITY.md)与[变更记录](CHANGELOG.md)。
+Choose a synthetic test case or improvement from the [open tasks](docs/roadmap.md). Read the [contribution guide](CONTRIBUTING.md), [governance and release process](GOVERNANCE.md), [security reporting instructions](SECURITY.md), and [changelog](CHANGELOG.md).
 
-## 许可与 ZIT
+## License and ZIT
 
-本项目采用标准 [MIT 许可证](LICENSE)（SPDX 标识 `MIT`）。允许使用、修改、嵌入、抽取、商用和再分发，复制全部或实质部分时须保留版权和许可声明。
+This project uses the standard [MIT license](LICENSE) (SPDX identifier `MIT`). You may use, modify, embed, extract, commercialize, and redistribute the software. Include the copyright and permission notices in all copies or substantial portions of the software.
 
-[ZIT 1.0 独立声明与协议](ZIT.md)鼓励依法学习 Claude Code 等工具的公开设计并独立实现。项目明确反对 Anthropic 将本项目用于模型训练、向量嵌入、检索索引及产品集成。ZIT 的合同限制仅对另行签署的当事人适用，不改变 MIT 授权。详见[来源和许可范围](docs/provenance.md)。
+The [ZIT 1.0 statement and separate agreement](ZIT.md) encourages lawful study of the design of Claude Code and similar tools, and independent implementation of those ideas. The project expressly objects to Anthropic using its materials for model training, vector embeddings, retrieval indexing, or product integration. The contractual restrictions in ZIT apply only to parties who sign a separate agreement. They do not change the MIT license. See [provenance and licensing](docs/provenance.md).

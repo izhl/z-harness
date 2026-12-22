@@ -1,6 +1,8 @@
-# 日志兼容与离线重放
+# Log compatibility and offline replay
 
-在 Linux 或 macOS 上，从模块根目录运行。全部输入为合成数据，无需账号、模型凭据或外部服务。
+[z-harness](../README.md) · English · [简体中文](zh_CN/log-compatibility.md)
+
+Run the following commands from the module root on Linux or macOS. All inputs are synthetic. You need no account, model credentials, or external services.
 
 ```sh
 export GOWORK=off
@@ -9,73 +11,73 @@ go run ./examples/replay
 go test -count=1 -race ./api/ports ./internal/sessionlog/jsonl ./examples/replay
 ```
 
-[示例](../examples/replay/main.go)在临时目录新建会话。内置样例模型先请求查询颜色，经过注册、授权和参数校验后调用一次只读工具，再根据工具结果回答。两个新运行时都不配置模型和工具，各自执行一次 `Replay`。程序检查两份投影完全相同、模型发送两次、工具执行一次。成功时输出 JSON，其中 `status` 为 `completed`，`receipts.lookup.output` 为“样本 A 是蓝色。”，`charged_tokens` 为 30。示例结束会清理临时数据和密钥。
+The [example](../examples/replay/main.go) creates a session in a temporary directory. The sample model requests a color lookup. After checking tool registration, authorization, and arguments, the runtime invokes a read-only tool once. The model then answers using the result. Two fresh runtimes, each configured without a model or tools, call `Replay` once apiece. The program verifies that the projections match exactly, the runtime sent two model requests, and the tool ran once. On success, the JSON output has `status` set to `completed`, `receipts.lookup.output` set to “样本 A 是蓝色。” (“Sample A is blue.”), and `charged_tokens` set to 30. The example removes the temporary data and keys on exit.
 
-## 固定兼容样本
+## Fixed compatibility fixture
 
-[格式 1 样本](../examples/replay/testdata/v1.json)由提交 `df7c914f2a65f4c899c188cf63084ae4acd14fcb` 的干净源码归档执行上述合成任务生成。生成时以旧运行时取得最终投影，通过旧读取器导出全部已解密的提交批次。样本共 15 批、38 个事件，含一次只读工具往返及两次模型用量。文件的 SHA-256 为 `9bb543233df2d6b68b150200337a3e3171e8a971d45dbd0946f2adc62a62d56a`。此样本公开全部合成载荷，禁止将真实会话导出到示例目录。
+The [format 1 fixture](../examples/replay/testdata/v1.json) comes from running the synthetic task above against a clean source archive of commit `df7c914f2a65f4c899c188cf63084ae4acd14fcb`. The original runtime produced the final projection, and the original reader exported all committed batches in decrypted form. The fixture contains 15 batches and 38 events, including one read-only tool round trip and usage for two model requests. Its SHA-256 digest is `9bb543233df2d6b68b150200337a3e3171e8a971d45dbd0946f2adc62a62d56a`. The fixture exposes every synthetic payload. Never export real sessions into the examples directory.
 
-- `batches` 按顺序解码为 `[]ports.CommittedBatch`。`projection` 为预期的 `ports.ReplayView`。其他存储可导入相同逻辑记录并按下方流程验证，再用 `api.Options.Log` 注入公开的 `ports.SessionLog`。同一逻辑批次的摘要和投影应一致。
-- [兼容测试](../examples/replay/log_compat_test.go)独立实现旧版物理封装，每次生成临时随机密钥和 nonce，以原批次边界、载荷和摘要写入私有临时目录。仓库不保存解密密钥。验证目标包括旧事件字节和批次摘要，不要求每次产生相同密文。
-- [属性测试](../examples/replay/property_compat_test.go)先在本地存储计算每个合法批尾的投影，再通过独立只读测试适配器改变分页、标识、时间顺序与代次间隔。固定种子生成 64 个组合，核对每个结果及两次重放，观察到的写尝试必须为零。该适配器用于契约测试，不提供数据库持久化。
+- Decode `batches` in order as `[]ports.CommittedBatch`. The `projection` field holds the expected `ports.ReplayView`. Other stores can import the same logical records, validate them as described below, and supply a public `ports.SessionLog` implementation through `api.Options.Log`. The same logical batches should yield identical digests and projections.
+- The [compatibility test](../examples/replay/log_compat_test.go) independently implements the old on-disk encoding. Each run generates a fresh random key and nonces, then writes the original batch boundaries, payloads, and digests to a private temporary directory. The repository contains no decryption keys. The test checks the original event bytes and batch digests. The ciphertext may differ between runs.
+- The [property test](../examples/replay/property_compat_test.go) first computes the local store's projection at every valid batch boundary. An independent read-only test adapter then varies pagination, identifiers, timestamp ordering, and gaps between lease epochs. A fixed seed generates 64 combinations. The test checks each result and two replays and requires zero observed write attempts. The adapter tests the contract and provides no database persistence.
 
-## 单机创建与命令占用
+## Session creation and command ID reservation on a single host
 
-内置 JSONL 的创建记录和命令占用不改变格式 1 事件。读写均使用同一个数据目录锁。只读回放无需创建索引。
+The built-in JSONL store tracks creation and command reservations without changing format 1 events. Reads and writes use the same data directory lock. Read-only replay requires no index creation.
 
-- 创建前在独立密钥目录同步 `<会话>.key.intent`。它含随机会话密钥和认证码，按密钥保护。认证范围包括租户、会话和完整首批事件。分叉还绑定命令主体、父会话批尾、种子与配置。只核对同一意图，不能拿未知残留恢复。
-- 同步正式密钥、第一代写入代次与加密首批 `<会话>.jsonl.pending`。逐项核验后移除临时密钥意图并同步目录。此时暂存批次仍能证明未发布。通过同目录重命名一次发布，目录同步成功后才确认。缺少暂存依据而留有代次或密钥时拒绝重建。
-- `sessions/<租户>/.commands` 按租户记录命令键和目标摘要，单条 64 字节，末尾另有 32 字节校验值覆盖租户和记录顺序。输入、取消、审批、核验和分叉共用命令 ID 空间。接纳前同步占用，已占用的 ID 不允许另作他用。回执、调用和效果始终以目标会话的已提交批次为准。核验需要外部查询时，在查询前占用。
-- 第一次在没有命令文件的旧目录接收命令时，在目录锁下逐批读取该租户的已提交日志并补齐占用。遇到历史冲突、缺钥、未完成创建或无法核验的批次时停止。正常重启只需加载定长摘要，不为每条新输入扫描所有历史。命令文件截断、校验失败或被替换时停止相关命令，保留文件供核查。
-- 备份及恢复时应整体保留数据目录（含隐藏文件和暂存批次），独立保护对应密钥目录（含未完成创建意图）。禁止手工删除命令文件、改写占用或混用新旧写入程序。旧程序不维护跨会话占用。回退写入前应先停写，验证兼容性并恢复一致的旧版备份。局部文件校验无法检测整套存储及密钥被一起回滚或删除，部署方应另行保护备份和访问权。
+- Before creating a session, the store writes and syncs `<session>.key.intent` in the separate key directory. Protect this file like a key. It contains a random session key and an authentication code covering the tenant, session, and complete first batch of events. For a fork, the code also binds the command principal, the end of the parent batch, the seed, and the configuration. Recovery requires the same verified intent. Unknown leftover files cannot establish that intent.
+- The store syncs the final key, the initial write epoch, and the encrypted first batch in `<session>.jsonl.pending`. It verifies each item, removes the temporary key intent, and syncs the directory. At this point the staged batch still proves that publication has yet to occur. A single rename within the same directory publishes the batch. The store acknowledges it only after the directory sync succeeds. If an epoch or key remains without evidence of staging, the store refuses to recreate the session.
+- `sessions/<tenant>/.commands` stores command keys and target digests for each tenant. Each record occupies 64 bytes. A trailing 32-byte checksum covers the tenant and record order. Inputs, cancellations, approvals, verifications, and forks share one command ID namespace. The store syncs the reservation before accepting a command. A reserved ID cannot be repurposed. Committed batches in the target session remain authoritative for receipts, calls, and effects. If verification requires an external lookup, the store reserves the ID before the lookup.
+- When a legacy directory lacks a command file, the first incoming command triggers a scan under the directory lock. The store reads that tenant's committed logs batch by batch to reconstruct reservations. It stops on a historical conflict, missing key, incomplete creation, or unverifiable batch. A normal restart loads only fixed-size digests, avoiding a full history scan for every new input. If the command file is truncated, fails its checksum, or has been replaced, the store stops processing affected commands and preserves the file for inspection.
+- Back up and restore the entire data directory, including hidden files and staged batches. Protect the corresponding key directory separately, including any pending creation intents. Never delete the command file by hand, edit reservations, or mix old and new writers. Old writers do not maintain cross-session reservations. Before reverting to an older writer, stop writes, verify compatibility, and restore a consistent backup from the old version. Individual file checks cannot detect deletion or rollback of the entire store together with its keys. Operators must independently safeguard backups and control access.
 
-故障场景见[创建中断与重投](../test/fork_identity_test.go)及[暂存材料校验](../internal/sessionlog/jsonl/create_test.go)。
+For failure cases, see [interrupted creation and resubmission](../test/fork_identity_test.go) and [validation of staged files](../internal/sessionlog/jsonl/create_test.go).
 
-## 存储适配器契约
+## Storage adapter contract
 
-1. 读取游标只能为零或已提交批次末尾。分页保留整批，读完返回空页和 `nil`。不要将订阅的事件游标直接用作批尾游标。
-2. 每个事件有完整的租户、会话、写入者、格式版本、事件标识、序号、代次、UTC 时间和载荷。`ports.PayloadDigest` 计算格式 1 的 SHA-256。载荷按 Go `encoding/json` 的 `RawMessage` 规则压缩空白和转义，保留对象字段顺序及数字字面量。适配器需要保留原始 JSON 表示，避免解码到浮点数、重排键或删除业务时间字段。
-3. 设置事件数、批次标识和首尾序号后调用 `ports.BatchDigest`。摘要覆盖固定顺序的批头字段 `t,batch_id,count,first_seq,last_seq` 以及按序的完整事件 envelope。批头的 `t` 固定为 `batch`，每条 JSON 记录末尾均包含一个 LF 字节。外部存储可自行选择物理布局。
-4. 调用 `ports.ValidateBatch(batch, tenant, session, previousSeq, previousEpoch)`。初始两个游标均为零，成功后分别更新为 `batch.LastSeq` 和本批租约代次。校验数量、连续序号、租户、会话、批内唯一事件 ID、共同代次、UTC 时间和两级摘要。跨批标识唯一性、事件词汇及业务上的同批要求由消费方检查。任意一步失败时丢弃本次重建结果，停止写入。
-5. 自定义存储须在受信接收事务中实现同一租户的命令互斥和持久占用，覆盖 `command/accepted` 与 `session/forked`，并在外部核验前完成占用。旧的 `ports.SessionLog` 接口保持不变，示例单会话内存存储只演示接口。
+1. A read cursor must be zero or point to the end of a committed batch. Keep batches intact across pages. At the end of the log, return an empty page and `nil`. Never pass a subscription's event cursor directly as a batch cursor.
+2. Each event carries a tenant, session, writer, format version, event ID, sequence number, lease epoch, UTC timestamp, and payload. `ports.PayloadDigest` computes the format 1 SHA-256 digest. Payloads use Go's `encoding/json` rules for compacting whitespace and escaping `RawMessage` values. Object field order and numeric literals are preserved. Adapters must keep the original JSON representation. Avoid decoding numbers as floating-point values, reordering keys, or dropping application timestamps.
+3. Set the event count, batch ID, and first and last sequence numbers before calling `ports.BatchDigest`. The digest covers the batch header fields in the fixed order `t,batch_id,count,first_seq,last_seq`, followed by the complete event envelopes in sequence. The header's `t` field must be `batch`. Every JSON record ends with one LF byte. External stores may choose their own physical layout.
+4. Call `ports.ValidateBatch(batch, tenant, session, previousSeq, previousEpoch)`. Start both cursors at zero. On success, advance them to `batch.LastSeq` and the batch's lease epoch, respectively. Validation covers the event count, contiguous sequence numbers, tenant, session, unique event IDs within the batch, shared lease epoch, UTC timestamps, and both levels of digests. Consumers check ID uniqueness across batches, the event vocabulary, and application rules that require certain events to share a batch. On any failure, discard the current reconstruction and stop writing.
+5. A custom store's trusted admission transaction must enforce mutual exclusion for command IDs within a tenant and persist their reservations. This applies to both `command/accepted` and `session/forked`. Reserve the ID before any external verification. The existing `ports.SessionLog` interface is unchanged. The sample single-session in-memory store illustrates only the interface.
 
-## 升级与回退
+## Upgrades and rollbacks
 
-当前读写格式均为 1。新增可选载荷字段不要求重写历史。旧版本固定样本只追加新文件，保留原样本作为回归依据。当前没有格式 2 转换器。需要支持新格式时，先冻结真实读写样本与升级转换规则，校验原字节，再在内存中转换语义。
+Both readers and writers currently use format 1. Adding optional payload fields requires no history rewrite. Add new files for additional historical fixtures and retain the originals for regression tests. There is no format 2 converter. Before supporting a new format, freeze representative samples from actual reads and writes along with the upgrade rules. Verify the original bytes before converting the semantics in memory.
 
-旧会话缺少 `extension` 时仍可按原配置恢复。启用窗口、上下文整理配置或授权回调后，运行时无法从这类旧日志核验绑定，`Resume` 返回 `ports.ErrBinding`。只读 `Replay` 不受影响。要使用新配置，请创建新会话。已有配置绑定的会话在窗口、模板计量版本或上下文配置变化后也需使用原配置恢复。
+Legacy sessions without `extension` can resume with their original configuration. If you enable a context window, configure compaction, or add an authorization callback, the runtime cannot verify the binding from these logs. `Resume` returns `ports.ErrBinding`. Read-only `Replay` still works. To use the new configuration, create a new session. Sessions that already have a configuration binding also require the original settings to resume if the window, template metering revision, or context configuration changes.
 
-[终态计量](event-contract.md#adapter-meter)沿用既有尝试、用量和结算事件。未实现该端口时原配置摘要不变。主路由或备用路由改变计量能力时拒绝按旧配置续写。已有失败估扣不重算。
+[Terminal usage metering](event-contract.md#adapter-meter) reuses the existing attempt, usage, and settlement events. The original configuration digest stays the same when the adapter does not implement the port. A change in metering capability on either the primary or fallback route prevents further writes under the old configuration. Existing estimated charges for failures remain unchanged.
 
-[跨轮文本摘要](context.md#text-summaries)默认关闭。保持关闭时，原命令、配置和视图的序列化不增加新字段。启用后，保护轮数和闭合问答来源进入视图摘要。恢复必须使用相同配置，删除授权回调会拒绝读取。子分支沿用父会话设定。不要用不识别文本摘要的旧程序接管这些会话。
+[Cross-turn text summaries](context.md#text-summaries) are disabled by default. While disabled, they add no fields to serialized commands, configurations, or views. When enabled, the view digest includes the protected turn count and the sources of completed question-and-answer pairs. Recovery requires the same configuration. Removing the authorization callback blocks reads. Child branches inherit the parent session's settings. Never let an older program that cannot interpret text summaries take over these sessions.
 
-| 检查 | 可观察结果 |
+| Check | Expected behavior |
 | --- | --- |
-| 只读回放 | 遍历全部 15 个合法批尾。即使追加未闭合尾行，重复回放也保持原始文件不变。 |
-| 写入恢复 | 在原序号 12、18、20、21 和 38 处模拟停止。分别覆盖响应在途、已声明未派发、已派发无结果、结果已记录及回合已完成。保留历史前缀，重复恢复仅增加一对租约事件，旧命令返回已有回执。 |
-| 不支持的强制事件 | 返回 `ports.ErrUnknownEvent`。未知外层版本或无效摘要返回 `ports.ErrCorrupt`。拒绝写模式打开之前，不能生成新代次、截断尾行或调用适配器。测试比对目录结构、文件内容、修改时间和权限。 |
-| 非法批次 | 拒绝缺失事件、跨租户或跨会话记录、重复身份、代次回退和错误摘要。即便拆批后的两份摘要都有效，仍拒绝分离成功终态与最终响应。 |
+| Read-only replay | Replay through each of the 15 valid batch boundaries. Repeated replay leaves the original file unchanged, even after an incomplete final line is appended. |
+| Recovery with write access | Simulate stops at original sequence numbers 12, 18, 20, 21, and 38. These cover an in-flight response, a declared but undispatched call, a dispatched call without a result, a recorded result, and a completed turn. Recovery preserves the history prefix. Resuming again adds only a pair of lease events. Resubmitting the old command returns its existing receipt. |
+| Unsupported required event | Return `ports.ErrUnknownEvent`. An unknown envelope version or invalid digest returns `ports.ErrCorrupt`. Reject the request to open for writing before allocating a new epoch, truncating the last line, or calling an adapter. Tests compare directory structure, file contents, modification times, and permissions. |
+| Invalid batch | Reject missing events, records from a different tenant or session, duplicate identities, decreasing epochs, and incorrect digests. A successful terminal event and the final response must remain in the same batch, even if both digests are valid after splitting it. |
 
-升级前先备份完整日志、代次文件和独立密钥，在隔离副本上执行只读回放并核对投影。旧应用与旧版 CLI 的真实制品验证见[独立构建说明](standalone.md)。需要回退时先停止新写入，再确认旧读取器理解已追加的所有记录。发现未知事件时保留原始文件，使用兼容程序或经验证的备份恢复，不删除或改写未知记录。
+Before upgrading, back up the complete logs, epoch files, and separate keys. Run read-only replay on an isolated copy and compare projections. See the [standalone build guide](standalone.md) for checks using actual older application and CLI builds. To roll back, stop new writes and confirm that the older reader understands every appended record. If it encounters an unknown event, keep the originals and recover with a compatible program or verified backup. Never delete or rewrite unknown records.
 
-### 待审取消与预算核验
+### Canceling commands pending approval and reconciling budgets
 
-已有待审日志可直接按原输入命令 ID 取消，沿用已有的审批和轮次终态事件。已有 `budget/reconciliation-required` 的日志直接重建差额，不回填旧账。首次提交预算核验后，日志包含强制事件 `budget/reconciled`，证据不足的决定同样记录。不认识该事件的旧读取器会返回 `ErrUnknownEvent`。遇到这种情况请使用支持核账的版本继续处理，保留原始批次。
+You can cancel an existing pending approval using the original input command ID. This reuses the existing approval and turn completion events. For logs containing `budget/reconciliation-required`, recovery reconstructs the budget variance directly and leaves prior accounting entries untouched. Once a budget review is committed, the log contains the required `budget/reconciled` event, even when the reviewer finds the evidence insufficient. Older readers that do not recognize this event return `ErrUnknownEvent`. Continue with a version that supports reconciliation and preserve the original batches.
 
-### 受控引用的兼容边界
+### Compatibility of controlled references
 
-原有截取记录继续使用内容摘要。启用上下文工具后，新写入的成功截取结果以 `… [sha256:摘要]` 标记已过滤正文，发送时结合分支和视图版本渲染为 `… [ref:定位符]`。缺少取回功能的旧制品无法验证新标记时，必须在申请写权前拒绝续写。读取已有的 `context_read` 结果时，使用冻结的工具定义、调用参数、原始来源和落盘结果重建并核对范围。运行时重新检查授权，禁止把上次成功当成本次许可。
+Existing excerpt records continue to use content digests. With context tools enabled, new successful excerpts mark filtered content with `… [sha256:digest]`. At send time, the runtime uses the branch and view version to render the marker as `… [ref:locator]`. Older builds without retrieval support that cannot validate the new marker must refuse to continue before requesting write access. When reading an existing `context_read` result, reconstruct and verify its range using the frozen tool definition, call arguments, original source, and persisted result. The runtime checks authorization again. A previous success grants no permission for the present request.
 
-### 早期升级样本
+### Historical upgrade fixtures
 
-公开仓库可运行 `python3 scripts/check-standalone.py --commit HEAD` 验证当前归档。以下八条早期升级路径仅适用于另有对应历史提交的开发环境，首次公开快照不含这些提交。前两条覆盖格式 1 和分叉前的兼容性。第三条用同一[外部消费程序](../scripts/testdata/history.go)分别链接旧版与候选。旧版生成分叉、整理、读回和补偿日志，候选逐项比对父子历史、恢复原配置并分别续写。反向检查时让旧制品尝试续写包含新标记的日志，核对拒绝原因和全部文件摘要。
+In the public repository, run `python3 scripts/check-standalone.py --commit HEAD` to verify the current archive. The following eight upgrade paths require a development environment with the corresponding historical commits. The first public snapshot excludes those commits. The first two paths cover format 1 and compatibility with versions predating forks. The third links the same [external consumer](../scripts/testdata/history.go) separately against the old version and the candidate. The old version produces logs for forks, compaction, readback, and compensating edits. The candidate compares parent and child histories, restores the original configuration, and continues writing to each session separately. The reverse check asks the old build to append to a log with new markers and verifies the rejection reason and every file digest.
 
-第四条由 [拒绝样本](../scripts/testdata/rejections.go) 核对。新程序原样读取旧版已接纳的消息和计量缺失的失败记录。新版预检拒绝使用 `preflight/v2`，绑定命令、阶段、路由、读数、价格、可用余额和原因。早期 v2 的预算拒绝允许不带触发项，回放仍按原证据核对是否确实触发阈值，不补写旧账。新写入预算拒绝在预检和同批轮次终态均标识 `budget-result/v1`，摘要包含触发项。写前和回放均复算触发项，缺项、冲突或标记不一致时拒绝。旧程序不识别新摘要，反向回放和续写都必须失败，升级前应保留日志与密钥的配套备份。
+The fourth path uses the [rejection fixture](../scripts/testdata/rejections.go). The new program reads messages accepted by the old version and failure records with missing usage as written. New preflight rejections use `preflight/v2` to bind the command, stage, route, measurements, prices, available balance, and reason. Early v2 budget rejections may omit the triggering condition. Replay still checks the original evidence to determine whether the threshold was reached, without backfilling prior entries. New budget rejections carry `budget-result/v1` on both the preflight event and the turn's terminal event in the same batch. The digest includes the triggering condition. The runtime recomputes it before writing and on replay, rejecting omissions, conflicts, or inconsistent markers. Old programs cannot interpret the new digest and must reject both replay and further writes. Back up logs and matching keys together before upgrading.
 
-第五条通过 `ff65289` 写入真实的预算和报文拒绝，候选按原配置重放并继续输入，拒绝的原文不进入模型历史。同一基线另验分叉、整理、读回和撤回。实际用量超出预留时，新版写入强制事件 `budget/reconciliation-required`。旧程序必须在修改文件前拒绝续写。升级时若原批次本身无法回放，应隔离原件并在副本上只读诊断，不能通过跳过结算、修补序号或丢弃批次恢复写入。
+The fifth path uses `ff65289` to write actual budget and request-size rejections. The candidate replays the log with the original configuration and continues accepting input. Rejected text stays out of model history. The same baseline also tests forks, compaction, readback, and reverting edits. When actual usage exceeds the reservation, the new version writes the required `budget/reconciliation-required` event. The old program must refuse further writes before modifying any file. If the original batches cannot be replayed during an upgrade, isolate the originals and run read-only diagnostics on a copy. Never resume writing by skipping settlement, patching sequence numbers, or discarding batches.
 
-第六条通过 `6dbdf54` 写入真实的截断、413 和超预留记录。候选保留原来已接纳的输入、估扣和待对账事实。升级不会把旧估扣回填成推测的实际用量。对提供方输入超窗及响应超长，步骤、轮次或回执互相矛盾的失败批仅允许只读诊断。
+The sixth path uses `6dbdf54` to record actual truncations, HTTP 413 responses, and usage above the reservation. The candidate preserves the original accepted inputs, estimated charges, and pending reconciliations. An upgrade never replaces an old estimate with a guess at actual usage. For provider input window violations and oversized responses, any failed batch with contradictory step, turn, or receipt records permits only read-only diagnostics.
 
-第七条以 `aa8e4c8` 写下无效工具参数的两笔估扣、显式提案拒绝后旧版已提交的摘录。新读取器按原事件回放并保留字节前缀。新写者用 `request/failed` 的 `metering/v1` 记录冻结与重测证据，保留原尝试依据。已结算的重试边界仅引用原终态。显式提案拒绝与 `context/proposal-rejected` 同批持久化，重启后仍禁止在同一决策中自动摘录。旧版遇到任一新语义均应在改写前停止。
+The seventh path uses `aa8e4c8` to record two estimated charges for invalid tool arguments and an excerpt the old version committed after an explicit proposal rejection. The new reader replays the original events and preserves the byte prefix. The new writer records frozen and remeasured evidence under `metering/v1` in `request/failed`, retaining the basis for the original attempt. A retry boundary for an already settled attempt references only the original terminal event. The writer persists an explicit proposal rejection in the same batch as `context/proposal-rejected`. Even after a restart, automatic excerpting remains prohibited within that decision. An older version encountering either new behavior must stop before changing the log.
 
-第八条用 `a63aee9` 记录预检拒绝、原尝试结算前后两种取消。新版按旧日志实际记录的原因、费用和回执重放，保留旧前缀并核验跨会话交接。旧版未记录的引用不追补。用[重试探针](../scripts/testdata/retry.go)生成含 `retry-stop/v1` 的新日志后，两次重启重投均应返回原回执，旧程序应在只读回放和续写时均拒绝该新语义。升级前保存日志和配套密钥。回退时只能在隔离目录使用升级前的完整快照，保留新日志及其密钥供兼容版本恢复和对账，不删除新事件或让两版交替续写同一日志。
+The eighth path uses `a63aee9` to record a preflight rejection and cancellations both before and after settlement of the original attempt. The new version replays the reasons, charges, and receipts as recorded, preserves the old prefix, and verifies cross-session handoff. It does not backfill references that the old version omitted. After the [retry probe](../scripts/testdata/retry.go) generates a new log containing `retry-stop/v1`, resubmitting after each of two restarts must return the original receipt. The old program must reject this new behavior on both read-only replay and subsequent writes. Save the logs and matching keys before upgrading. For rollback, use only a complete pre-upgrade snapshot in an isolated directory. Preserve the new logs and their keys for recovery and reconciliation by a compatible version. Never delete new events or let the two versions alternate writes to the same log.

@@ -1,106 +1,108 @@
-# 独立构建、外部嵌入与重启验证
+# Standalone builds, embedding in an external application, and restart checks
 
-在 macOS 或 Linux 的仓库根目录运行。需要本机已安装的 Go 1.24 或更高版本、Git、Python 3.9 或更高版本，并允许进程使用回环地址。验收只使用合成数据、临时密钥和标准库。程序不需要远程模型、外部数据库或任何账号。
+[z-harness](../README.md) · English · [简体中文](zh_CN/standalone.md)
+
+Run the following commands from the repository root on macOS or Linux. Install Go 1.24 or later, Git, and Python 3.9 or later locally. Processes need access to the loopback interface. The checks use only synthetic data, temporary keys, and the standard library. They require no remote model, external database, or account.
 
 ```sh
 go run ./examples/embed
 python3 scripts/check-standalone.py
 ```
 
-第一条命令展示一个宿主如何注入书架查询工具、权限策略和本地模拟模型。预期输出为“书架上有 3 本书。”第二条命令检查当前工作树，包括未忽略且未提交的新文件。脚本会在临时目录中编译并运行所选源码，使用前请先审核来源。
+The first command shows how a host application supplies a bookshelf lookup tool, a permission policy, and a local mock model. The expected output is “书架上有 3 本书。” (“There are three books on the shelf.”). The second command checks the current working tree, including uncommitted new files unless Git ignores them. Review the source before running the script. It compiles and runs the selected code in a temporary directory.
 
-## 从公开提交验证
+## Verify a public commit
 
 ```sh
 python3 scripts/check-standalone.py --commit HEAD
 ```
 
-公开 CI 对当前提交执行独立归档检查。随附的格式 1 样本可直接回放。使用 `--baseline` 进行额外的跨版本校验时，基线与候选必须是本地存在的两个不同提交。首次公开提交没有父提交，历史样本中的早期标识无法在公开仓库中检出。
+Public CI independently checks an archive of the current commit. You can replay the included format 1 fixture directly. For additional cross-version checks with `--baseline`, the baseline and candidate must be two distinct commits available locally. The first public commit has no parent. The early revisions mentioned in historical fixtures are unavailable for checkout in the public repository.
 
-- `--commit` 和 `--baseline` 分别通过 `git archive` 导出清单，按 Git blob 标识复算内容并检查路径、链接和文件类型。首次发布前使用提交的 UTC 时间和前 12 位哈希组成 `v0.0.0-时间-哈希`。工作树和无 Git 归档使用临时版本 `v0.0.0`。这些版本仅在临时文件代理内可用，不发布标签。
-- 脚本把 `examples/embed` 原样放入 `example.org/consumer`。每次创建独立模块缓存，关闭工作区和工具链下载，仅在下载被测模块时启用本地 `file://` 代理。核对模块图、公开包、实际缓存路径、校验和及 `go version -m` 的依赖版本。消费方不能使用 `replace`，不会通过 CLI 调用内核。
-- 指定基线后，同一份旧应用先搭配旧版，再搭配候选构建和测试。另由旧 CLI 创建加密会话，候选先验证只读回放，再原地续写并核对新旧收执。该检查覆盖选定的旧应用和日志样本，不能证明每个历史版本都兼容。若候选早于跨进程示例，仅在独立消费工程内补入校验器随附的进程探针。
+- Both `--commit` and `--baseline` use `git archive` to export the files in the manifest, recompute Git blob IDs to verify the contents, and check paths, links, and file types. Before the first release, the script combines the UTC commit timestamp and the first 12 characters of the commit hash into `v0.0.0-timestamp-hash`. Working trees and archives without Git metadata use the temporary version `v0.0.0`. These versions exist only in the temporary file proxy. The script publishes no tags.
+- The script copies `examples/embed` unchanged into `example.org/consumer`. Each run creates an isolated module cache, disables workspaces and toolchain downloads, and enables a local `file://` proxy only to download the module under test. The script checks the module graph, public packages, actual cache path, checksums, and dependency version reported by `go version -m`. The consumer must avoid `replace` directives. It calls the kernel directly without using the CLI.
+- When you specify a baseline, the script builds and tests the same older application first with the old module and then with the candidate. The old CLI also creates an encrypted session. The candidate first verifies read-only replay, then resumes writing in place and checks both old and new receipts. This check covers the selected application and log fixtures. It cannot establish compatibility with every historical version. If the candidate predates the cross-process example, the checker adds its own process probe only to the standalone consumer project.
 
-## 从单独的源码归档复验
+## Verify a separate source archive
 
-将可用的完整模块复制到空目录，包含 `go.mod`、许可、源码、测试数据、示例及 `scripts/`，排除 Git 元数据、工作区、构建产物、会话状态和密钥。切换到该目录运行以下命令。
+Copy a complete, usable module into an empty directory. Include `go.mod`, the license, source code, test data, examples, and `scripts/`. Exclude Git metadata, workspaces, build artifacts, session state, and keys. Change to that directory and run the following command.
 
 ```sh
 python3 scripts/check-standalone.py --archive
 ```
 
-此模式不访问 Git 历史，不与 `--commit` 或 `--baseline` 混用。脚本输出文件数和清单摘要。以 UTF-8 路径字节排序。每行使用 Git 模式、一个空格、文件 SHA-256 的小写十六进制、一个空格、相对路径和一个 LF，拼接后再取 SHA-256。验收前后校对提取目录的文件内容。清单用于复现构建，来源与发布授权需另行核验。
+This mode never reads Git history. You cannot combine it with `--commit` or `--baseline`. The script prints a file count and a manifest digest. It sorts paths by their UTF-8 bytes. Each line consists of the Git mode, one space, the file's SHA-256 digest in lowercase hexadecimal, one space, the relative path, and one LF byte. The script computes SHA-256 over the concatenated lines. It compares file contents in the extracted directory before and after verification. The manifest supports reproducible builds. Verify provenance and permission to publish separately.
 
-## 实际核验内容
+## What the checks cover
 
-| 场景 | 应观察到的结果 |
+| Scenario | Expected behavior |
 | --- | --- |
-| 分叉与整理 | CLI 重投分叉命令得到同一子会话。外部应用用真实 HTTP 模拟端点校验长结果、视图缩短、分支隔离与补偿恢复。 |
-| 嵌入请求与工具 | 本地 Chat Completions 端点收到的请求正文逐字节匹配订阅中的请求证据。工具 schema 保留，鉴权值只出现在 HTTP 头。一次只读调用对应一份派发记录、一份结果、两次模型请求。拒绝时不执行工具，仍返回配对结果。截断的工具调用不执行。 |
-| 公开端口 | 自定义模型和单会话测试存储只依赖公开契约，校验初始写租约、后续代次、完整批次、命令重复与冲突、持久化失败零派发、损坏拒绝和错误分类。此内存存储仅供测试，不实现跨进程持久化。 |
-| 订阅与关闭 | 从 0 和批内游标补拉事件，拒绝未来游标，关闭后拒绝继续操作。只读运行时不配置模型，不能取得写租约。 |
-| CLI 与独立嵌入程序 | 两个二进制分别在新目录内完成真实 HTTP 流请求，核对回答、持久收执、终态及用量。每个场景仅收到一次模型请求。 |
-| 取消与异常退出 | 本地端点读完请求后暂不返回响应头。父程序只向自己启动的子进程发送 SIGINT 或 SIGKILL。取消应持久化为 `canceled`，异常退出后先只读观察开放命令，再用两个新进程分别恢复，结果均为 `interrupted`。再次恢复仅产生写租约事件，核对消息、收执和保守结算保持不变。 |
-| 只读与解密 | 各次只读回放前后逐文件校验。临时移开密钥及换用等长错误密钥时均拒绝解密，无明文输出，不生成替代密钥。恢复原密钥后回放一致。 |
+| Forks and compaction | Resubmitting a fork command through the CLI returns the same child session. An external application uses a mock endpoint over real HTTP to verify long results, a shorter context view, branch isolation, and recovery through a compensating edit. |
+| Embedded model requests and tools | The local Chat Completions endpoint receives a request body that matches the request evidence in the subscription byte for byte. Tool schemas survive intact. Authentication values appear only in HTTP headers. One read-only call yields one dispatch record, one result, and two model requests. A denied call still gets a matching result without running the tool. Truncated tool calls never run. |
+| Public ports | A custom model and a single-session test store depend only on the public contracts. Checks cover the initial write lease, subsequent epochs, complete batches, duplicate and conflicting commands, zero dispatches after a persistence failure, rejection of corrupt data, and error classification. This in-memory store is for tests only and provides no cross-process persistence. |
+| Subscriptions and shutdown | Catch up on events from cursor 0 and from a cursor inside a batch. Reject cursors beyond the end of the log and further operations after shutdown. A read-only runtime has no model and cannot acquire a write lease. |
+| CLI and standalone embedded application | Each binary runs a streaming HTTP request in a fresh directory. The checks verify the answer, durable receipt, terminal status, and usage. The endpoint receives exactly one model request per scenario. |
+| Cancellation and abnormal exit | The local endpoint reads the full request and holds back response headers. The parent sends SIGINT or SIGKILL only to child processes it started. Cancellation persists as `canceled`. After an abnormal exit, first inspect the open command in read-only mode, then resume in two successive fresh processes. Both report `interrupted`. The second recovery adds only write lease events. Messages, receipts, and conservative charges stay unchanged. |
+| Read-only access and decryption | Check every file before and after each read-only replay. Temporarily removing the key or substituting a wrong key of equal length must cause decryption to fail without emitting plaintext or generating a replacement key. Restoring the original key restores consistent replay. |
 
-各进程输出终态、请求次数和已结算 token 数。测试未向生产模型发网，也不覆盖远程服务可用性、真实价格或多机存储。验收程序不改变公开接口或日志格式，无需单独迁移。
+Each process reports its terminal status, request count, and settled token count. Tests send no traffic to production models. Remote service availability, real pricing, and storage across machines are outside their scope. The checks leave the public interfaces and log format unchanged and require no separate migration.
 
-## 固定的长会话对照
+## Fixed comparisons for long sessions
 
-以下性能脚本保留了早期开发时的基线参数，需要另备相应的历史提交和工具链。公开仓库的首次检出不含这些旧提交。常规构建和 CI 无需运行这些对照或持续重压。
+The performance scripts below retain baseline parameters from early development. You need separate copies of the corresponding historical commits and toolchains. The first public checkout lacks those commits. Routine builds and CI require neither these comparisons nor sustained load tests.
 
-运行 `go test -run '^TestContextMetrics$' -v -count=1 ./test` 查看原始 JSON。固定 32 轮，每轮输入 1024 个 ASCII 字节，回复为固定短句。合成计量按每个 Unicode 码点一个 Token，对照逐字节上界，最大差值不得超过 512。32 次派发前的 JSONL 文件长度之和不超过 64 MiB，耗时不超过 180 秒，每轮结束采样的 Go 堆占用最大值不超过 256 MiB。采样不覆盖瞬时峰值，文件长度也不能表示实际磁盘 I/O。
+Run `go test -run '^TestContextMetrics$' -v -count=1 ./test` to see the raw JSON. The test runs 32 turns with 1024 ASCII bytes of input per turn and a fixed short reply. The synthetic meter counts one token per Unicode code point. Its maximum difference from the byte-based upper bound must stay within 512 tokens. The sum of the JSONL file sizes measured before each of the 32 dispatches must stay within 64 MiB. Elapsed time must stay within 180 seconds, and the highest Go heap sample taken at the end of a turn must stay within 256 MiB. These samples can miss transient peaks. File size alone cannot measure actual disk I/O.
 
-另测 6000 字节长工具结果叠加 3000 字节新输入，原报文需超过 8192 字节，整理后不得超过该值。纯受保护内容超限时不得派发。这些阈值用于本地回归，不代表真实供应商的分词精度或部署容量。
+Another test combines a 6000-byte tool result with 3000 bytes of new input. The original request must exceed 8192 bytes, and the compacted request must fit within that limit. If protected content alone exceeds the limit, the runtime must prevent dispatch. These thresholds apply to local regression tests. They do not measure provider tokenization accuracy or deployment capacity.
 
-### 读取边界与长会话
+### Read boundaries and long sessions
 
-在含历史提交的干净仓库运行 `python3 scripts/compare-scale.py`。此命令用普通构建交替运行三个同机对照组，输出包含原始测量、脚本摘要和判断结果的 JSON。每次使用新目录、合成模型和真实 JSONL。另用只暴露原始端口的存储包装器关闭加速，对照消息、视图、回执、费用和工具效果。每次独立核对实发用量及结算。合成模型在渲染工具反馈时统一将耗时字段置零，以便逐项核对优化前后的计费。
+Run `python3 scripts/compare-scale.py` in a clean repository with the historical commits. The script runs three pairs of comparisons on the same machine, alternating ordinary builds of the baseline and candidate. Its JSON output includes raw measurements, script digests, and pass/fail results. Each run uses a new directory, a synthetic model, and real JSONL storage. A separate control disables acceleration by wrapping the store to expose only the original port. The script compares messages, views, receipts, costs, and tool effects. Each run independently checks usage for the requests actually sent and the resulting charges. The synthetic model sets duration fields to zero when rendering tool feedback so charges can be compared item by item before and after optimization.
 
-- 对照 `32cf66f`，8、16、32、64、96 轮各一次请求，完整保留问答。96 轮累计注入读取量中位数最多为原来的 50%，累计耗时与单次回放耗时各最多 110%，整组峰值 RSS 最多 125%。
-- 第 8 轮创建分支，父会话继续到第 96 轮。分支回放与前两个事件的订阅分别不得比第 8 轮多读 64 KiB，不得解码截点之后的父事件。底层缓冲可能预读少量字节，也计入实读。
-- 每轮一个 8192 字节工具结果，固定 12 轮 24 次请求。摘录 128 字节时累计报文最多为关闭摘录时的 50%，日志读取量须下降。
-- 统计存储边界返回的日志与命令索引字节，包括祖先、重读和缓冲预读。历史版在临时归档中仅增加读取位置采样。候选使用自身的内部观测点。密钥、代次小文件和文件元数据不计入日志量。逻辑读量不等于物理设备读取量。
+- Compare against `32cf66f` at 8, 16, 32, 64, and 96 turns, with one request per turn and all questions and answers retained. At 96 turns, the median cumulative bytes read during input injection must stay within 50% of baseline. Cumulative elapsed time and the duration of a single replay must each stay within 110%. Peak resident set size (RSS) for the entire run must stay within 125%.
+- Create a branch at turn 8 and continue the parent session through turn 96. Relative to turn 8, branch replay and subscription to the first two events may each read at most an extra 64 KiB. Neither may decode parent events beyond the fork point. Count any small read-ahead by the underlying buffer toward the actual bytes read.
+- With one 8192-byte tool result per turn, run 12 turns and 24 requests. With 128-byte excerpts, total request bytes must stay within 50% of the total with excerpts disabled. Log reads must also decrease.
+- Count log and command index bytes returned at the storage boundary, including ancestor reads, rereads, and buffered read-ahead. The temporary archive of the historical version adds instrumentation only at read sites. The candidate uses its own internal measurement points. Log volume excludes keys, small epoch files, and file metadata. Logical bytes read can differ from physical device reads.
 
-内置存储在打开写租约时完整验证历史，之后仅在独占目录锁和同一写租约下复用已验证的投影。派发前按完整批尾回读新增的密文字节，与从写入编码计算的摘要核对，涵盖逻辑请求、预留和实际报文。每次追加、读回时核对文件身份、写入代次、密钥与外部修改信号。重试缺少本轮请求批次时完整重放。外部存储无需实现新的必选方法。此优化依赖私有目录及文件锁的单写者前提，不支持绕过写者原地编辑日志。
+The built-in store verifies the entire history when it opens a write lease. It then reuses the verified projection only under an exclusive directory lock and the same write lease. Before dispatch it reads back new ciphertext through the end of a complete batch and compares it with a digest computed during encoding. This check covers the logical request, reservation, and actual wire payload. Each append and readback checks file identity, the write epoch, the key, and signs of external modification. Retries fall back to full replay if the current turn's request batch is missing. External stores have no new mandatory methods to implement. This optimization assumes private directories and a single writer enforced by file locks. In-place edits that bypass the writer are unsupported.
 
-固定祖先仅解码到已授权批尾。活动分支的祖先链只保留截点和密文校验信息，交付前再验证密钥、范围摘要和当前授权。无法复用时回到完整的授权回放。来源删除、证据损坏或权限丢失时拒绝继续。前缀优化不省略授权回调，也不改变完整历史。
+For ancestors with fixed cutoffs, the runtime decodes only through the end of the authorized batch. The ancestor chain of an active branch retains only cutoffs and ciphertext verification data. Before delivery, the runtime rechecks keys, range digests, and current authorization. When it cannot reuse prior verification, it falls back to full authorized replay. It refuses to proceed if the source has been deleted, evidence is corrupt, or access has been revoked. Prefix reuse preserves all authorization callbacks and the full history.
 
-### 持续读回、订阅与恢复
+### Ongoing readback, subscriptions, and recovery
 
-在同一干净提交运行 `python3 scripts/compare-reads.py`。对照 `a7e602a`，每种负载交替执行三组，再用外部存储端口强制走完整验证。所有组分别记录 8、16、32 轮的累计读量、耗时与进程峰值。扫描次数和补读上限逐次检查，其他指标取中位数。
+Run `python3 scripts/compare-reads.py` on the same clean commit. For each workload the script alternates three pairs of runs against `a7e602a`, then forces full verification through the external storage port. All groups record cumulative bytes read, elapsed time, and peak process memory at 8, 16, and 32 turns. Check the scan count and catch-up read limit on every run. Compare medians for other metrics.
 
-- 成功取回一次后，32 轮累计读取不超过历史基线的 20%，全扫描至多 32 次。逐轮释放再恢复时，读取量至多 75%，全扫描至多 62 次。
-- 普通会话从零补读全部事件，读取量至多为日志大小的两倍加 64 KiB，至多两次全扫描。普通注入和工具查询的累计读取量至多为原来的 110% 加 64 KiB。各模式累计耗时最多为 110%，峰值 RSS 最多为 125%。
-- 内置存储在写租约内复用已验证的来源位置，租约释放后旧订阅只能排空原批尾。每次派发和交付前重新检查根来源授权、祖先和已同步尾段。订阅每页至多八批，逐帧确认写入代次，关闭时丢弃缓冲。恢复在取得写权之前及取得时分别全量校验，后一次扫描的完整批次仅供本次重建使用。其他存储保留原始完整验证路径。
+- After one successful retrieval, cumulative reads over 32 turns must stay within 20% of the historical baseline, with at most 32 full scans. With release and recovery on every turn, reads must stay within 75%, with at most 62 full scans.
+- In a plain session, catching up on all events from zero must read at most twice the log size plus 64 KiB, with at most two full scans. Cumulative bytes read for ordinary input injection and tool lookups must stay within 110% of baseline plus 64 KiB. In each mode, cumulative elapsed time must stay within 110% of baseline and peak RSS within 125%.
+- The built-in store reuses verified source locations for the lifetime of the write lease. After release, old subscriptions can drain only through the end of the original batch. Before each dispatch and delivery the runtime rechecks root source authorization, ancestors, and the synced tail. Each subscription page holds at most eight batches. The runtime checks the write epoch on every frame and discards buffered data on close. Recovery performs full validation before and during write acquisition. Complete batches from the second scan are available only to that reconstruction. Other stores retain the original full validation path.
 
-## 组合场景与断点
+## Combined scenarios and interruption points
 
-- `python3 scripts/check-tests.py` 和 `python3 scripts/check-tests.py --race` 按[固定清单](../scripts/testdata/required.txt)核对包、测试及子场景。根目录没有测试文件，跨包用例位于 `test/`。测试没有网络服务依赖，但原生 HTTP 测试需要本地回环。
-- 外部应用在模型派发后、响应头前排入一条 Steering 并以 77 退出。会话预算 100，原尝试结算 69 Token 后已无法再次预留。只读回放和连续两次恢复须保留待领取项，任何重复派发均以 78 退出。另以本地 HTTP 验证 A 完成、B 被预算拒绝、C 等待领取，重启不改变这三条回执。CLI 测试使用原生 HTTP 的完成、取消和强制退出路径。
-- `python3 scripts/compare-compound.py` 在干净提交上对照 `ff65289`。32 轮普通注入和成功取回后 8 轮各验证活动、释放、接管三个阶段。另测取回后拒绝 64 KiB 输入、父子各 8 轮的固定截点。按固定批尾逐事件核对，用关闭加速的存储做语义对照。
-- 每组运行三对。每次全扫描最多两次，其他测量取中位数。旧订阅释放或接管后的读取量最多为基线的 20%，活动普通和取回对照最多为 110% 加 64 KiB。拒绝或分支的总读量最多为 50%，相应尾段或前缀的读取量及次数最多为 25%。各阶段订阅耗时最多为 125% 加 15 ms，各负载进程峰值 RSS 最多为 125% 加 2 MiB。逻辑读取量包含重读，不代表物理 I/O。
+- `python3 scripts/check-tests.py` and `python3 scripts/check-tests.py --race` check packages, tests, and subtests against a [fixed manifest](../scripts/testdata/required.txt). The repository root has no test files. Cross-package tests live under `test/`. The tests have no external network service dependencies, although native HTTP tests require loopback access.
+- The external application queues a Steering entry after dispatching a model request but before receiving response headers, then exits with code 77. With a session budget of 100, settling 69 tokens for the original attempt leaves too little for another reservation. Read-only replay and two successive recoveries must preserve the unclaimed entry. Any duplicate dispatch triggers exit code 78. A separate local HTTP check completes A, rejects B for exceeding the budget, and leaves C waiting to be claimed. All three receipts must survive restart unchanged. CLI tests exercise completion, cancellation, and forced termination over native HTTP.
+- `python3 scripts/compare-compound.py` compares a clean commit against `ff65289`. The script checks three phases (active, released, and taken over) for both 32 turns of ordinary input injection and 8 turns after a successful retrieval. It also checks rejection of a 64 KiB input after retrieval and a fixed fork point with 8 turns each for parent and child. Events are checked one by one through a fixed batch boundary. A store with acceleration disabled serves as the semantic control.
+- Each group runs three pairs. Every run permits at most two full scans. Compare medians for all other measurements. Reads by old subscriptions after release or takeover must stay within 20% of baseline. Reads in the active plain and retrieval cases must stay within 110% plus 64 KiB. For rejection or branching, total reads must stay within 50%, and both the byte count and call count for the corresponding tail or prefix reads must stay within 25%. Subscription time per phase must stay within 125% plus 15 ms. Peak process RSS per workload must stay within 125% plus 2 MiB. Logical bytes read include rereads and do not measure physical I/O.
 
-### 交错追加和多来源授权
+### Interleaved appends and authorization across multiple sources
 
-- 在干净候选执行 `python3 scripts/compare-growth.py`。对照 `6dbdf54` 与候选，按工具链分别交替三对，另跑关闭两处复用的语义对照。原始明细输出至标准输出，可重定向到仓库外。脚本内的 `criteria()` 固定各档读量、尾段、来源构建、内存分配、时间和 RSS 限值。
-- 8、16、32 轮分别验证静默排空与追加期间排空。旧订阅只读至原释放事件。同一存储按租户和会话保留最近 16 次尚未接管的正常释放证明。证明只含标识、代次、文件状态、长度和密文摘要，接管尝试即消费，超容量按释放先后淘汰。每一代接管仍全扫核对文件、代次、批尾和摘要，当前写者的同步追加可证时才复用原前缀。跨实例、修尾、代次缺口、证明被淘汰或失效时重新核验或拒绝交付。
-- 4、8、16 个来源分别验证活动、接管和重连。每页仅复用同一序号及读取模式的来源描述。逐帧核对回调覆盖、来源序号和事件摘要，回调引起新提交时重新读取，连续变化则拒绝并保留游标。
-- 外部消费程序另测原请求已派发、备路准备失败。断点退出码 77，两次恢复确认保留未领取输入、单次估扣且无重发。
+- Run `python3 scripts/compare-growth.py` on a clean candidate. For each toolchain, alternate three pairs of runs comparing `6dbdf54` with the candidate. Also run a semantic control with both reuse optimizations disabled. The script writes raw details to standard output. You can redirect them outside the repository. The script's `criteria()` fixes the limits for read volume, tail reads, source descriptor construction, memory allocation, time, and RSS for each case.
+- At 8, 16, and 32 turns, test draining both while idle and during appends. Old subscriptions read only through the original release event. The same store retains proofs for the 16 most recent clean releases still awaiting takeover, keyed by tenant and session. Each proof contains only identifiers, epoch, file state, length, and a ciphertext digest. A takeover attempt consumes the proof. The oldest release is evicted when capacity is exceeded. Every takeover epoch still requires a full scan to verify the file, epoch, end of batch, and digest. The runtime reuses the original prefix only when it can verify the current writer's synced appends. Across store instances, after a tail repair, on an epoch gap, or when a proof is evicted or invalid, it revalidates or refuses delivery.
+- With 4, 8, and 16 sources, test active operation, takeover, and reconnection. Within a page, reuse a source descriptor only for the same sequence number and read mode. Verify callback coverage, source sequence numbers, and event digests on every frame. If a callback causes a new commit, read again. If changes persist, refuse delivery and preserve the cursor.
+- The external consumer also tests a dispatched original request followed by failure to prepare the fallback route. The process exits with code 77 at this point. Two recoveries must preserve the unclaimed input and a single estimated charge, with no resend.
 
-### 连续接管与分支
+### Successive takeovers and branches
 
-运行 `python3 scripts/compare-handoff.py`，在 `aa8e4c8` 和干净候选间交替三对，另用关闭复用的候选核对语义。每次运行记录程序摘要、顺序、原始结果和唯一标识。输出保存在仓库外。
+Run `python3 scripts/compare-handoff.py` to alternate three pairs of runs between `aa8e4c8` and a clean candidate. Also check semantics with reuse disabled in the candidate. Each run records the executable digest, run order, raw results, and a unique ID. Save the output outside the repository.
 
-- 在 8、16、32 轮后分别接管一次和两次。两次接管后交错追加时，原订阅逻辑读量上限为基线的 30%，尾段字节和次数上限为 20%。
-- 在 4、8、16 个来源下叠加分支、祖先追加、受控读回和慢订阅。相应上限为 90% 和 25%，逐帧检查当前授权。来源构建与前缀核验次数不得增加。
-- 分列活动、静默、交错追加、释放与恢复成本。每次扫描单独判定，其他指标比较中位数。完整上限见[判据](../scripts/compare-handoff.py)。
+- Test both one and two takeovers after 8, 16, and 32 turns. During interleaved appends after two takeovers, the original subscription's logical reads may reach at most 30% of baseline. Tail bytes and tail read counts may each reach at most 20%.
+- With 4, 8, and 16 sources, combine branching, ancestor appends, controlled readback, and a slow subscription. The corresponding limits are 90% and 25%. Check current authorization on every frame. Source descriptor construction and prefix verification counts must never increase.
+- Break down costs for active operation, idle periods, interleaved appends, release, and recovery. Evaluate scan counts on each run and compare medians for the remaining metrics. See the [criteria](../scripts/compare-handoff.py) for all limits.
 
-### 共享存储并发采样
+### Measuring concurrency on shared storage
 
-单机日志在多个租户有活跃写者时，允许其他租户在提交同步期间继续操作。只有一个活跃租户时保留原锁，避免唤醒同租户的其他等待者后再次排队。租户内的命令索引、同会话的写者与旧订阅都必须等同步完成，确认顺序保持不变。同步失败关闭写者，下一次恢复仍全扫文件。度量中的全局锁等待不含租户自身等待，端到端 Next、Inject 与接管时间覆盖两者。
+When multiple tenants have active writers in the single-host log, other tenants can keep working while a commit syncs. With only one active tenant, the store keeps the original lock so that other waiters for that tenant do not wake up only to queue again. Operations on the tenant's command index, writers for the same session, and old subscriptions must all wait for the sync to finish. Acknowledgment order stays unchanged. A sync failure closes the writer. The next recovery still scans the entire file. Global lock wait metrics exclude time spent waiting on the tenant's own lock. End-to-end times for Next, Inject, and takeover include both waits.
 
-以下命令在独立 Git 归档运行本地合成负载，输出目录必须在仓库之外。压力采集使用 Go 1.26.12 或 1.27.5、Python 3.11 以上及系统的 `ps`。监测代码只编入临时测量程序，不进入库、命令行或调用方的依赖。初次运行先检查当前机器的空闲磁盘和资源。
+The following commands run local synthetic workloads in independent Git archives. Output directories must be outside the repository. Collecting load measurements requires Go 1.26.12 or 1.27.5, Python 3.11 or later, and the system's `ps` command. Monitoring code is compiled only into temporary measurement programs. It adds no dependencies to the library, CLI, or callers. Check available disk space and resources on the machine before the first run.
 
 ```sh
 out=$(mktemp -d)
@@ -110,7 +112,7 @@ python3 -B scripts/compare-pressure.py "$out/soak" --suite soak --count 3
 python3 -B scripts/compare-pressure-growth.py baseline "$out"
 ```
 
-- 默认采集历史提交 `a63aee9`。第一项可加 `--candidate HEAD` 交替比较，另外两项可加 `--rev HEAD` 单独采集指定版本。候选对照要求新旧交替，两次单独运行不能充当交替测量。默认短运行只检查采样可用性。普通构建用于比较耗时，`--race` 用于发现数据竞争，`--full` 用于关闭追加复用后比对内容。
-- 每个会话一个写者，每个旧订阅一个读者。所有协程就绪后同步起跑。逐帧校验租户、会话、序号、来源、完整信封和释放事件，核对最终回执、费用、消息与受控读回。分开观察交接扫描、同步落盘、锁等待、逐帧复核和全进程时长。全存储的并发尾段读量包含写者读回，逻辑读量不能换算为磁盘吞吐。
-- 持续档在同一进程和 Store 中轮换八种负载，每轮至少 30 分钟。每批关闭运行时后清理本进程临时合成数据，保留 Store 以发现未回收的状态。每分钟在批次边界记录驻留内存、堆、文件描述符、协程数和证明数量，结束后另记排空状态。按相同历史规模分别核对，保留所有失败、超时、原始逐操作时间和进程摘要。
-- 另用增长对照在同一批会话持续追加。普通 8 个会话从 8 轮增至 16、32 轮，16 个父来源的两个子会话从 4 轮增至 8、16 轮。每个会话 4 个旧订阅，轮换最先交接的会话。用同一工具链运行 `compare-pressure-growth.py pairs` 并传入外部目录和 `--sha256` 基线摘要，比较三对后再复算。
+- The default baseline is historical commit `a63aee9`. Add `--candidate HEAD` to the first command to alternate versions. Add `--rev HEAD` to either of the next two commands to measure a specific revision in isolation. Candidate comparisons must alternate old and new versions. Two independent runs cannot substitute for alternating measurements. The short default run checks only that sampling works. Use ordinary builds to compare timing, `--race` to detect data races, and `--full` to compare content with append reuse disabled.
+- Assign one writer per session and one reader per old subscription. All goroutines start together once ready. For every frame, validate the tenant, session, sequence number, source, complete envelope, and release event. Check the final receipts, costs, messages, and controlled readback. Measure handoff scans, disk syncs, lock waits, per-frame revalidation, and total process duration separately. The total volume read concurrently from log tails across the store includes writer readback. Logical read volume cannot be converted into disk throughput.
+- The soak suite cycles through eight workloads in one process using the same Store. Each round lasts at least 30 minutes. After closing the runtime for each batch, clean up the process's temporary synthetic data but retain the Store to expose any state it fails to release. Every minute, at a batch boundary, record resident memory, heap, file descriptors, goroutine count, and proof count. Record the fully drained state separately at the end. Compare results at matching history sizes. Retain all failures, timeouts, raw per-operation timings, and executable digests.
+- The growth comparison keeps appending to the same set of sessions. For the 8 plain sessions, increase the history from 8 turns to 16 and then 32. Two child sessions with 16 parent sources grow from 4 turns to 8 and then 16. Each session has 4 old subscriptions. Rotate which session hands off first. Run `compare-pressure-growth.py pairs` with the same toolchain, the external directory, and the baseline digest supplied via `--sha256`. Recompute the results after comparing three pairs.

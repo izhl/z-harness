@@ -1,28 +1,30 @@
-# 从已完成的轮次分叉
+# Forking a session after a completed turn
 
-分叉让两段对话共享截至某个批尾的历史，再各自续写。创建分支不会触发模型推理、重新执行工具或改动父会话。
+[z-harness](../README.md) · English · [简体中文](zh_CN/fork.md)
 
-## 本地试用
+A fork lets two conversations share the same history through the end of a chosen batch and then continue independently. Creating a branch leaves the parent session unchanged and calls neither the model nor any tools.
 
-在模块根目录运行以下命令。示例用 `jq` 读取 JSON 字段，内核运行不需要它。分叉点要选 `replay` 的 `last_seq`，输入命令回执中的 `seq` 可能位于批次中间。
+## Try it locally
+
+Run these commands from the module root. The example uses `jq` to read JSON fields. The kernel itself does not require it. Use `last_seq` from `replay` as the fork point. The `seq` in an input command receipt may fall in the middle of a batch.
 
 ```sh
 dir=$(mktemp -d)
 go build -o "$dir/harness" ./cmd/harness
-"$dir/harness" run --dir "$dir" --session parent --offline --prompt '原始问题'
+"$dir/harness" run --dir "$dir" --session parent --offline --prompt 'Original question'
 seq=$("$dir/harness" replay --dir "$dir" --session parent | jq -er '.last_seq')
 child=$("$dir/harness" fork --dir "$dir" --session parent --offline \
   --through "$seq" --command branch-1 | jq -er '.child_session_id')
-"$dir/harness" resume --dir "$dir" --session "$child" --offline --prompt '换一个方案'
+"$dir/harness" resume --dir "$dir" --session "$child" --offline --prompt 'Try another approach'
 "$dir/harness" replay --dir "$dir" --session "$child"
 "$dir/harness" replay --dir "$dir" --session parent
 ```
 
-两次回放中只有子会话包含“换一个方案”。HTTP 会话分叉与续写时请提供与父会话一致的模型和路由配置。CLI 适用于本地单主体，默认使用离线配置执行 `fork`。
+Only the child replay includes “Try another approach”. When forking or resuming an HTTP session, supply the same model and routing configuration as the parent. The CLI is designed for a single local principal and defaults to offline mode for `fork`.
 
-## 在 Go 中调用
+## Fork from Go
 
-创建运行时前，在 `api.Options.AuthorizeControl` 中按调用者权限、`ports.Fork`、租户、父会话和截点授权。未设置时拒绝控制操作。用 `rt.Replay` 获取已闭合的父会话视图，保存选定的批尾和稳定命令 ID，再调用下列函数。成功后用 `rt.Resume(ctx, parent.TenantID, childID)` 打开子会话并注入新输入。
+Before creating the runtime, configure `api.Options.AuthorizeControl` to check the caller's permissions for `ports.Fork`, the tenant, the parent session, and the fork point. Control operations are denied by default. Call `rt.Replay` after the parent turn has ended. Save the selected batch boundary and a stable command ID, then call the function below. On success, open the child session with `rt.Resume(ctx, parent.TenantID, childID)` and inject new input.
 
 ```go
 package example
@@ -46,19 +48,19 @@ func Branch(ctx context.Context, rt api.Runtime, parent ports.ReplayView, id por
 }
 ```
 
-## 重试、恢复和权限
+## Retries, recovery, and permissions
 
-- 每个分叉意图使用租户内唯一的命令 ID。内置 JSONL 把输入、取消、审批、核验和分叉的命令 ID 放在[同一个租户命令空间](log-compatibility.md)，父子会话也不能复用同一 ID。CLI 省略 `--command` 会随机生成 ID。丢失回执或进程中断后，用原 ID、原操作者、原父会话和原批尾重试。已提交时返回原分支，改变参数会得到 `ErrCommandConflict`。父会话继续写入后也要保留原批尾。
-- 分叉要求同租户、同主体、同数据域和兼容配置。宿主通过 `Profile` 标记数据域和自定义适配器版本。只读回放可用于兼容性核查，宿主必须先验证主体和旧数据的读取权，配置名称不授予访问权。运行中、待审批、外部效果未核验、空会话和批次中间均不能作为截点。最多连续分叉 32 层。
-- 子会话首批同时记录 `session/created` 与 `session/forked`。后者指向父日志前缀，记录父批次、投影版本 `projection_version`、种子引用、摘要和规范消息数 `seed_length`。回放据此校验并重建原消息、视图版本和工具来源。子会话拥有独立序号、写租约和计费，不继承可执行的审批、队列或凭据。跨会话总额度由宿主限制。
-- 恢复需要祖先日志和密钥。需要动态撤权时，创建分支前配置 `AuthorizeForkSource` 逐级校验父来源，重启时保留该回调。撤权、缺少必需的回调或祖先密钥、日志不完整时，依赖该来源的分支无法继续读取。宿主自行管理已交付的文本、导出和缓存，勿将种子引用当作权限凭证。
+- Give each intended fork a command ID unique within the tenant. The built-in JSONL store uses [one command namespace per tenant](log-compatibility.md) for input, cancellation, approval, verification, and fork commands. Even a parent and its child cannot reuse an ID. The CLI generates a random ID if you omit `--command`. If you lose the receipt or the process stops, retry with the same ID, caller, parent session, and batch boundary. A committed command returns the original branch. Changing the arguments produces `ErrCommandConflict`. Keep the original boundary even if the parent has advanced.
+- A fork requires the same tenant, principal, and data domain, as well as a compatible configuration. The host identifies the data domain and custom adapter versions with `Profile`. Before using read-only replay to check compatibility, the host must verify the principal's identity and right to read historical data. A profile name grants no access. A fork point must be at the end of a batch in a nonempty session, with no active turn, pending approval, or unverified external effect at that point. A chain can be up to 32 forks deep.
+- The first child batch records both `session/created` and `session/forked`. The latter references the parent log prefix and records the parent batch, projection version `projection_version`, seed reference, digest, and number of canonical messages `seed_length`. Replay uses these fields to validate and reconstruct the original messages, view version, and tool provenance. The child has its own sequence numbers, write lease, and usage accounting. It inherits no actionable approvals, queued commands, or credentials. The host enforces any aggregate budget across sessions.
+- Recovery requires ancestor logs and keys. To support dynamic revocation, configure `AuthorizeForkSource` before creating the branch to check each parent source in turn. Keep the callback in place across restarts. Revoked access, a missing required callback or ancestor key, or an incomplete log prevents further reads from branches that depend on that source. The host is responsible for text already delivered, exports, and caches. A seed reference is not an authorization credential.
 
-### 分叉期间的授权变更
+### Authorization changes during a fork
 
-内核在发布子批次前、交付首次和重投回执前分别复核控制命令及主体、根来源读取范围、直接父来源、祖先链和原始批尾。父会话可以继续追加，分支只保留选定前缀。授权回调可能重复执行，不能依赖调用次数或在回调中重入运行时。
+The kernel rechecks the control command and principal, the scope of read access to the root source, the direct parent, the ancestor chain, and the original batch boundary before publishing the child batch. It repeats these checks before delivering the initial receipt and any receipt returned on retry. The parent can keep appending events. The branch retains only the chosen prefix. Authorization callbacks may run repeatedly. They must neither depend on the number of invocations nor reenter the runtime.
 
-动态策略宿主须让同次调用中的回调共享一致的授权状态。例如在提交前从策略服务取得当前修订及其取消信号，将该信号绑定到传给 `SubmitControl` 的上下文。修订失效时立即取消，无法确认修订时由回调拒绝。若需与外部策略更新严格互斥，宿主应串行化更新与分叉提交。独立回调的返回值本身无法证明多次读取期间策略始终未变。
+Hosts with dynamic policies must give all callbacks in one operation a consistent view of authorization. For example, obtain the current policy revision and its cancellation signal from the policy service before submission. Bind that signal to the context passed to `SubmitControl`. Cancel immediately if the revision becomes invalid. The callback must deny access if it cannot verify the revision. If policy updates and fork commits must be mutually exclusive, the host should serialize them. Separate callback results alone cannot prove that the policy stayed unchanged across reads.
 
-发布前的复核失败时不创建子批次。若已完成发布，交付前的复核失败会阻止回执和子 ID 返回，保留已提交的分支。读到子批次后，祖先日志或已打开的分支暂时不可用也不会再次尝试创建。授权和来源恢复后用原命令重投即可取得同一分支。
+If the check before publication fails, the kernel creates no child batch. If publication succeeds but the delivery check fails, the branch remains committed and the kernel withholds the receipt and child ID. Once the kernel has read the child batch, a temporary outage affecting an ancestor log or an open branch will not trigger another creation attempt. When access and the sources are available again, resubmit the original command to retrieve the same branch.
 
-可用 `go test -count=1 -run '^TestFork' ./test` 运行回调等待、来源离线、撤权及恢复场景。[授权修订示例](../test/fork_roots_test.go)演示如何在最后一个来源回调中撤回此前已放行的控制权或根读权，并通过同次调用的取消信号阻止发布或交付。
+Run `go test -count=1 -run '^TestFork' ./test` to exercise callback delays, unavailable sources, revocation, and recovery. The [policy revision example](../test/fork_roots_test.go) shows how the last source callback can revoke previously granted control or root read access and use the operation's cancellation signal to stop publication or delivery.
