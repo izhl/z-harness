@@ -15,6 +15,13 @@ cmd/harness:TestCodeSessionTokens
 cmd/harness:TestCodeStalePartialApproval
 cmd/harness:TestCodeTruncated
 cmd/harness:TestCodeUnknownOutcome
+cmd/harness:TestGoTestDiagnostics
+cmd/harness:TestGoTestEvidence
+cmd/harness:TestGoTestIsolation
+cmd/harness:TestRepairCLI
+cmd/harness:TestRepairHistory
+cmd/harness:TestRepairProject
+cmd/harness:TestRepairStops
 examples/embed:TestCancelRunningModel
 examples/embed:TestDispatchFailure
 examples/embed:TestDispatchFailure/retry-on-resume

@@ -39,6 +39,53 @@ coding_session --action cancel --token 'cancel_token from the paused turn'
 - The group has a ten-minute deadline. A stale or invalid target cannot be approved. Reject it or cancel the turn. A change detected after approval also prevents the operation. Ask the model to read again in a fresh step.
 - Ctrl+C requests shutdown of active work. Completed changes remain in place. After an interrupt or lost response, inspect `pending` and use `coding_session --action resume` to recover, settle an expired group or finish a recorded handoff. Resume can run previously approved work. For a new turn, use `coding_session --action resume --prompt 'Read example.go again.'`.
 
+## Repair a Go package
+
+Use `--go-test` only with a small package you have reviewed and can share with the endpoint. **Approving a test compiles and runs the package, including initialization and test code.** Use a disposable copy with no secrets. Keep other writers out for the entire task. This mode requires macOS, the formatter described above, and trusted installations of `/usr/local/go/bin/go` (Go 1.24 or newer) and `/usr/bin/sandbox-exec`. Both executables and their parent directories must be root-owned, free of symlinks and protected from group and other writes. There is no fallback to unrestricted execution.
+
+Try this example with the local endpoint from the previous section.
+
+```sh
+work=$(mktemp -d)
+state=$(mktemp -d)
+printf 'package sample\nfunc Twice(n int) int { return n }\n' > "$work/math.go"
+printf 'package sample\nimport "testing"\nfunc TestTwice(t *testing.T) { if Twice(3) != 6 { t.Fatal("want 6") } }\n' > "$work/math_test.go"
+
+repair_session() {
+  ./harness code --go-test --workspace "$work" --dir "$state" --session twice \
+    --endpoint http://127.0.0.1:8080/v1/chat/completions --model local "$@"
+}
+
+repair_session --prompt 'Fix Twice in math.go. Run the tests before and after the change.'
+repair_session --action pending
+repair_session --action approve --token 'token for the initial test'
+repair_session --action approve --token 'token for the reviewed edit'
+repair_session --action approve --token 'token for the rerun'
+```
+
+Run one command at a time. At each pause inspect the file list, project digest, executor digest and command or full edit preview. Review changes for hard-coded answers, side effects or attempts to bypass assertions. Substitute the fresh token only if the proposed operation is acceptable. Use the same `reject`, `cancel` and `resume` actions as above. Rejection ends this repair. Every approval expires after ten minutes. Use a new session for another task, a changed project or a different configuration. Repair sessions accept one prompt.
+
+The CLI prefixes the prompt with a digest of file names, identities, contents and the execution configuration. It reconstructs progress from recorded calls and results on each restart. The model can request only one tool per step. It starts with `go_test({})`. An assertion failure returns a structured result directly to the model, including the revision, exit code, pass count, up to 16 failing names and up to 2 KiB of diagnostics. Some sensitive-looking text is redacted. Treat all diagnostics as potentially sensitive and untrusted. The model can read relevant files once each after a failure, then request a single literal edit to a file it read. An approved edit requires another test. Another failure allows another repair within the eight-step limit, including the final answer. There is one model attempt per step. The [session token budget](#session-token-budget) also applies.
+
+**Require both `status: completed` and `repair: passed`** in the current coding report. A pass needs a complete matching package stream, exit zero, at least one passing test and no failures or skips. `runtime_status` and plain `replay` describe the recorded turn. An early answer or a later source change can leave that turn completed while the current report says `stopped`. Use `repair_session --action pending` to check the current files without dispatch. If interrupted, inspect pending work before resuming. Use the [verification procedure](#unknown-writes) for any unknown test or edit. A manual conclusion cannot supply a passing test result.
+
+| Result or repair state | Meaning |
+| --- | --- |
+| `failed` in a test result | Exit 1 with failing tests and a package failure. The next step can read source. |
+| `no_tests`, `skipped` | No passing evidence or a skipped test. Check build constraints and coverage. |
+| `tool_error`, `timeout`, `output_limit` | Build, isolation or event stream problem, deadline reached or stdout exceeded the cap. |
+| `input_changed`, `no_progress`, `early_stop` | Stale inputs, an attempted return to a tested revision or an answer before passing. |
+| `approval_rejected`, `approval_expired`, `denied`, `canceled` | Operator, policy or deadline stopped the task. |
+| `step_limit`, `resource_limit` | The step allowance or another runtime limit such as the token budget was exhausted. |
+
+### Supported project and isolation limits
+
+- Supply 1–64 regular UTF-8 `.go` files, at most 32 KiB each and 512 KiB total. Names start with an ASCII letter or digit and may contain letters, digits, dots, underscores and hyphens, up to 128 bytes. Exclude directories, links, module files, assets, cgo and third-party imports.
+- The only editable regions are existing ordinary function bodies. Test files, initialization functions, imports, build constraints and signatures stay fixed. General `write` and formatter tools are absent in this mode.
+- Each run uses a private copy under `/private/tmp`, a generated `go.mod` for `example.org/reviewed` at Go 1.24.0 and the fixed command `/usr/local/go/bin/go test -count=1 -json -mod=readonly .`. Platform file selection and build tags apply. No shell, custom arguments, dependency downloads or inherited environment are available. The run uses fresh home, temp and cache paths, local toolchain selection and disabled cgo, workspace and proxy settings.
+- The sandbox denies network access. It permits metadata reads, system libraries, selected devices and the Go installation, confines writes to the copy and null device, and allows execution from the copy and Go installation. The CLI terminates the process group after 25 seconds, cancellation, 128 KiB stdout overflow or normal exit and removes the copy. Raw stderr stays out of model results.
+- Use trusted code only. There are no hard memory, disk or process-count quotas. Forced host termination can prevent cleanup, and descendants leaving the process group can escape group cleanup.
+
 ## Session token budget
 
 The report includes the last recorded event sequence (`last_seq`), cumulative `charged_tokens` and the number of attempts with estimated usage (`estimated_attempts`). By default the runtime uses its existing resource limits and may estimate usage.
@@ -72,6 +119,8 @@ If you cannot establish the outcome, use `--conclusion inconclusive` with an evi
 ## Reproduce the checks
 
 Run `go test -count=1 -run TestCode ./cmd/harness` for deterministic loopback scenarios with temporary directories and the real formatter. No model service or key is required.
+
+On a supported Mac, run `go test -count=1 -v -run 'TestRepair|TestGoTest' ./cmd/harness`. `TestRepairCLI` builds the executable and uses separate processes for approvals with a deterministic loopback endpoint. It checks two failures, two edits, a passing rerun, read-only replay and invalidation after another change. Linux checks platform refusal and portable validation logic. It cannot validate macOS isolation.
 
 - `TestCodeSession` approves an edit, rejects a write in the same batch and approves a separate check. Results reach the model in call order.
 - `TestCodeBudget` checks that an insufficient budget prevents even the first HTTP request and that the session limit survives restart.

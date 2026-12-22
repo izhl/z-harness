@@ -25,7 +25,7 @@ const usage = `harness demo --offline [--session ID]
 harness run --session ID --prompt TEXT (--offline | --endpoint URL --model NAME)
 harness code --workspace DIR --dir STATE --session ID --endpoint URL --model NAME
   [--action start|pending|approve|reject|cancel|resume|verify] [--prompt TEXT] [--token ID]
-  [--token-budget N --byte-upper-bound] [--conclusion RESULT --evidence ID]
+  [--go-test] [--token-budget N --byte-upper-bound] [--conclusion RESULT --evidence ID]
 harness resume --session ID (--offline | --endpoint URL --model NAME) [--prompt TEXT]
 harness replay --session ID
 harness fork --session ID --through SEQ [--command ID] [--offline | --endpoint URL --model NAME]
@@ -37,6 +37,7 @@ type codeOptions struct {
 	workspace, action, token, conclusion, evidence string
 	tokenBudget                                    int64
 	byteUpperBound                                 bool
+	goTest                                         bool
 }
 
 func main() {
@@ -63,6 +64,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 	fs := flag.NewFlagSet(mode, flag.ContinueOnError)
 	var coding codeOptions
 	if mode == "code" {
+		fs.BoolVar(&coding.goTest, "go-test", false, "Run approved tests and repair a reviewed Go package on macOS")
 		fs.StringVar(&coding.workspace, "workspace", "", "Existing workspace separate from state")
 		fs.StringVar(&coding.action, "action", "start", "start, pending, approve, reject, cancel, resume or verify")
 		fs.StringVar(&coding.token, "token", "", "Proposal token, paused input ID or verification reference")
