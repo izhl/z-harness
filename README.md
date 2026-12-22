@@ -79,7 +79,7 @@ Use HTTPS for remote endpoints. Check that you may share the session history and
 
 ## Work on local files
 
-Use [`harness code`](docs/coding.md) to opt into a workspace session. The model can read eligible files in the chosen directory. Review each proposed edit, write and `gofmt -d` check before approving it. The guide shows how to inspect pending calls, reject or cancel work, and recover after interruption. The regular `run` command keeps local tools disabled.
+Use [`harness code`](docs/coding.md) to opt into a workspace session. The model can read eligible files in the chosen directory. Review each proposed edit, write and `gofmt -d` check before approving it. The guide shows how to inspect pending calls, reject or cancel work, [set a session token budget](docs/coding.md#session-token-budget) and [verify interrupted writes](docs/coding.md#unknown-writes). The regular `run` command keeps local tools disabled.
 
 ## Build and extract the module independently
 

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -24,6 +25,7 @@ const usage = `harness demo --offline [--session ID]
 harness run --session ID --prompt TEXT (--offline | --endpoint URL --model NAME)
 harness code --workspace DIR --dir STATE --session ID --endpoint URL --model NAME
   [--action start|pending|approve|reject|cancel|resume|verify] [--prompt TEXT] [--token ID]
+  [--token-budget N --byte-upper-bound] [--conclusion RESULT --evidence ID]
 harness resume --session ID (--offline | --endpoint URL --model NAME) [--prompt TEXT]
 harness replay --session ID
 harness fork --session ID --through SEQ [--command ID] [--offline | --endpoint URL --model NAME]
@@ -33,6 +35,8 @@ Ctrl+C 请求取消本轮并关闭运行时。replay 仅解密读取，不能传
 
 type codeOptions struct {
 	workspace, action, token, conclusion, evidence string
+	tokenBudget                                    int64
+	byteUpperBound                                 bool
 }
 
 func main() {
@@ -62,8 +66,17 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 		fs.StringVar(&coding.workspace, "workspace", "", "Existing workspace separate from state")
 		fs.StringVar(&coding.action, "action", "start", "start, pending, approve, reject, cancel, resume or verify")
 		fs.StringVar(&coding.token, "token", "", "Proposal token, paused input ID or verification reference")
-		fs.StringVar(&coding.conclusion, "conclusion", "", "Verification result (succeeded or failed)")
+		fs.StringVar(&coding.conclusion, "conclusion", "", "Verification result (succeeded, failed or inconclusive)")
 		fs.StringVar(&coding.evidence, "evidence", "", "Verification evidence reference")
+		fs.Func("token-budget", "Positive session token limit, requires --byte-upper-bound", func(value string) error {
+			n, err := strconv.ParseInt(value, 10, 64)
+			if err != nil || n <= 0 {
+				return errors.New("expected a positive token budget")
+			}
+			coding.tokenBudget = n
+			return nil
+		})
+		fs.BoolVar(&coding.byteUpperBound, "byte-upper-bound", false, "Confirm request bytes bound input tokens including server templates")
 	}
 	dir := fs.String("dir", ".z-harness", "本地数据和密钥的父目录")
 	id := fs.String("session", "", "会话 ID")

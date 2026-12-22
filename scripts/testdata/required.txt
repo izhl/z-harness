@@ -4,9 +4,14 @@ cmd/harness:TestCLI
 cmd/harness:TestCLIFork
 cmd/harness:TestCLIHTTP
 cmd/harness:TestCodeBoundaries
+cmd/harness:TestCodeBudget
 cmd/harness:TestCodeChangedAndCanceled
 cmd/harness:TestCodeConcurrentApproval
+cmd/harness:TestCodeCrashRecovery
+cmd/harness:TestCodeExpiredApproval
+cmd/harness:TestCodeFormatterBinding
 cmd/harness:TestCodeSession
+cmd/harness:TestCodeSessionTokens
 cmd/harness:TestCodeStalePartialApproval
 cmd/harness:TestCodeTruncated
 cmd/harness:TestCodeUnknownOutcome

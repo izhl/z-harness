@@ -73,19 +73,24 @@ type proposal struct {
 }
 
 type codeReport struct {
-	Session    ports.SessionID      `json:"session_id"`
-	Status     ports.Status         `json:"status"`
-	Workspace  string               `json:"cwd"`
-	Limits     string               `json:"limits"`
-	Cancel     string               `json:"cancel_token,omitempty"`
-	Deadline   *time.Time           `json:"deadline,omitempty"`
-	Proposals  []proposal           `json:"proposals,omitempty"`
-	Messages   []ports.Message      `json:"messages,omitempty"`
-	Unverified []ports.Verification `json:"unverified,omitempty"`
+	Session           ports.SessionID      `json:"session_id"`
+	Status            ports.Status         `json:"status"`
+	LastSeq           ports.EventSeq       `json:"last_seq"`
+	ChargedTokens     int64                `json:"charged_tokens"`
+	EstimatedAttempts int                  `json:"estimated_attempts"`
+	Workspace         string               `json:"cwd"`
+	Limits            string               `json:"limits"`
+	Cancel            string               `json:"cancel_token,omitempty"`
+	Deadline          *time.Time           `json:"deadline,omitempty"`
+	Proposals         []proposal           `json:"proposals,omitempty"`
+	Messages          []ports.Message      `json:"messages,omitempty"`
+	Unverified        []ports.Verification `json:"unverified,omitempty"`
+	Verification      *ports.Verification  `json:"verification,omitempty"`
 }
 
 func (w *workspace) report(view ports.ReplayView) codeReport {
 	r := codeReport{Session: view.SessionID, Status: view.Status, Workspace: w.root.Name(),
+		LastSeq: view.LastSeq, ChargedTokens: view.ChargedTokens, EstimatedAttempts: view.EstimatedAttempts,
 		Limits: fmt.Sprintf("%d bytes/file, %d bytes/check output, %s/tool", fileLimit, diffLimit, toolTimeout)}
 	for i := len(view.Messages) - 1; i >= 0; i-- {
 		if view.Messages[i].Role == "user" {
@@ -171,7 +176,11 @@ func (o codeOptions) control(view ports.ReplayView, r codeReport) (ports.Control
 		c.Reference = o.token
 		c.Conclusion = ports.VerificationConclusion(o.conclusion)
 		c.Evidence = o.evidence
-		if slices.Contains(view.Unverified, o.token) && (c.Conclusion == ports.ConfirmedSuccess || c.Conclusion == ports.ConfirmedFailure) {
+		if !slices.Contains(view.Unverified, o.token) {
+			return c, ports.ErrInvalidCommand
+		}
+		switch c.Conclusion {
+		case ports.ConfirmedSuccess, ports.ConfirmedFailure, ports.Inconclusive:
 			v := view.Verifications[o.token]
 			c.CallID, c.ArgumentsHash = v.CallID, v.ArgumentsHash
 			return c, nil
@@ -213,6 +222,13 @@ func (o codeOptions) valid(prompt string) bool {
 func (o codeOptions) run(ctx context.Context, cfg api.Options, id ports.SessionID, prompt string, out io.Writer) (err error) {
 	if !o.valid(prompt) {
 		return ports.ErrInvalidCommand
+	}
+	if (o.tokenBudget > 0) != o.byteUpperBound {
+		return errors.New("supply --token-budget and --byte-upper-bound together")
+	}
+	if o.tokenBudget > 0 {
+		cfg.TokenBudget = o.tokenBudget
+		cfg.Window = ports.Window{MaxBytes: 1 << 20, ByteUpperBound: true}
 	}
 	w, err := openWorkspace(o.workspace, filepath.Dir(cfg.DataDir))
 	if err != nil {
@@ -274,5 +290,13 @@ func (o codeOptions) run(ctx context.Context, cfg api.Options, id ports.SessionI
 	if e != nil {
 		return errors.Join(err, e)
 	}
-	return errors.Join(err, json.NewEncoder(out).Encode(w.report(view)))
+	report := w.report(view)
+	if o.action == "verify" && err == nil {
+		v := view.Verifications[o.token]
+		report.Verification = &v
+	}
+	if err == nil && view.Status == ports.NeedsVerification {
+		err = ports.ErrUnverified
+	}
+	return errors.Join(err, json.NewEncoder(out).Encode(report))
 }

@@ -112,8 +112,12 @@ func openWorkspace(path, state string) (*workspace, error) {
 		w.close()
 		return nil, ports.ErrLocked
 	}
-	w.profile = fmt.Sprintf("coding-v1 %q %s %q %s %d %d", dir, identity(info), bin, identity(exe), exe.Size(), exe.ModTime().UnixNano())
+	w.profile = w.binding(info, exe)
 	return w, nil
+}
+
+func (w *workspace) binding(dir, exe os.FileInfo) string {
+	return fmt.Sprintf("coding-v1 %q %s %q %s %d %d", w.root.Name(), identity(dir), w.formatter, identity(exe), exe.Size(), exe.ModTime().UnixNano())
 }
 
 func (w *workspace) close() { w.lock.Close(); w.root.Close() }
@@ -152,6 +156,7 @@ type snapshot struct {
 func (w *workspace) inspect(a arguments, writable bool) (snapshot, *os.File, error) {
 	var empty snapshot
 	parts := strings.Split(a.Path, "/")
+	var target os.FileInfo
 	for i := range parts {
 		info, err := w.root.Lstat(strings.Join(parts[:i+1], "/"))
 		if i == len(parts)-1 && errors.Is(err, fs.ErrNotExist) {
@@ -160,6 +165,7 @@ func (w *workspace) inspect(a arguments, writable bool) (snapshot, *os.File, err
 		if err != nil || info.Mode()&os.ModeSymlink != 0 || i == len(parts)-1 && !info.Mode().IsRegular() {
 			return empty, nil, ports.ErrDenied
 		}
+		target = info
 	}
 	flags := os.O_RDONLY
 	if writable {
@@ -170,7 +176,7 @@ func (w *workspace) inspect(a arguments, writable bool) (snapshot, *os.File, err
 		return empty, nil, ports.ErrDenied
 	}
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 || info.Size() > fileLimit {
+	if err != nil || !os.SameFile(info, target) || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 || info.Size() > fileLimit {
 		f.Close()
 		return empty, nil, ports.ErrDenied
 	}
@@ -269,13 +275,22 @@ func (b *boundedOutput) Write(p []byte) (int, error) {
 }
 
 func (w *workspace) check(ctx context.Context, source string) (string, error) {
+	// The process resolves these names again, outside the open root.
+	dir, err := os.Lstat(w.root.Name())
+	if err != nil || !dir.IsDir() {
+		return "workspace unavailable or changed", nil
+	}
+	exe, err := os.Lstat(w.formatter)
+	if err != nil || !exe.Mode().IsRegular() || w.binding(dir, exe) != w.profile {
+		return "workspace or formatter changed", nil
+	}
 	cmd := exec.CommandContext(ctx, w.formatter, "-d")
 	cmd.Dir = w.root.Name()
 	cmd.Env = []string{"GOMAXPROCS=1"}
 	cmd.Stdin = strings.NewReader(source)
 	var output boundedOutput
 	cmd.Stdout, cmd.Stderr = &output, &output
-	err := cmd.Run()
+	err = cmd.Run()
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}

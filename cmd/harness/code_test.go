@@ -7,11 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -76,6 +78,11 @@ func (s *scenario) do(args ...string) codeReport {
 		s.t.Fatal(args, err)
 	}
 	return result
+}
+
+func (s *scenario) config() api.Options {
+	return api.Options{TenantID: "local", Subject: "local", DataDir: filepath.Join(s.dir, "data"), KeyDir: filepath.Join(s.dir, "keys"),
+		HTTP: &ports.HTTPOptions{Endpoint: s.endpoint, Model: "local"}}
 }
 
 func tool(id, name, args string) string {
@@ -255,19 +262,116 @@ func TestCodeStalePartialApproval(t *testing.T) {
 	}
 }
 
+func TestCodeSessionTokens(t *testing.T) {
+	s := newScenario(t, func(_ int, _ []ports.Message) string {
+		return calls(tool("one", "write", createFile), tool("two", "write", strings.Replace(createFile, "new.go", "other.go", 1)))
+	})
+	first := s.do("--prompt", "create both")
+	s.flags = append(s.flags, "--session", "other")
+	second := s.do("--prompt", "create both")
+	if _, err := s.invoke(t.Context(), "--action", "approve", "--token", first.Proposals[1].Token); !errors.Is(err, ports.ErrInvalidCommand) {
+		t.Fatal("cross-session approval", err)
+	}
+	partial := s.do("--action", "approve", "--token", second.Proposals[1].Token)
+	if partial.Status != ports.Paused || partial.Proposals[1].Token != "" || partial.Proposals[0].Token != second.Proposals[0].Token {
+		t.Fatal("wrong proposal consumed", partial)
+	}
+	if r := s.do("--action", "cancel", "--token", second.Cancel); r.Status != ports.Canceled || s.requests.Load() != 2 {
+		t.Fatal(r)
+	}
+	if entries, err := os.ReadDir(s.work); err != nil || len(entries) != 0 {
+		t.Fatal("canceled batch had side effects", entries, err)
+	}
+}
+
+type dispatchCounter struct{ count atomic.Int32 }
+
+func (d *dispatchCounter) Observe(e ports.Observation) {
+	if e.Type == "tool/dispatch-recorded" {
+		d.count.Add(1)
+	}
+}
+
 func TestCodeTruncated(t *testing.T) {
 	for _, finish := range []string{"length", "tool_calls"} {
 		s := newScenario(t, func(int, []ports.Message) string {
 			batch := calls(tool("first", "read", `{"path":"a"}`), tool("write", "write", createFile), tool("last", "write", `{"path":`))
 			return strings.Replace(batch, `"finish_reason":"tool_calls"`, `"finish_reason":"`+finish+`"`, 1)
 		})
-		r, err := s.invoke(t.Context(), "--prompt", "create")
-		if err == nil || len(r.Proposals) > 0 || len(r.Messages) != 0 || r.Status != ports.Failed {
+		var dispatched dispatchCounter
+		cfg := s.config()
+		cfg.Observer = &dispatched
+		var out bytes.Buffer
+		err := (codeOptions{workspace: s.work, action: "start"}).run(t.Context(), cfg, "sample", "create", &out)
+		var r codeReport
+		if json.Unmarshal(out.Bytes(), &r) != nil || err == nil || len(r.Proposals) > 0 || len(r.Messages) != 0 || r.Status != ports.Failed {
 			t.Fatal(err, r)
+		}
+		if s.requests.Load() != 1 || dispatched.count.Load() != 0 || finish == "length" && !errors.Is(err, ports.ErrToolArgsTruncated) {
+			t.Fatal("invalid batch", finish, err, dispatched.count.Load())
 		}
 		if _, err := os.Stat(filepath.Join(s.work, "new.go")); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("partial batch ran")
 		}
+	}
+}
+
+func TestCodeBudget(t *testing.T) {
+	s := newScenario(t, proposeWrite)
+	for _, args := range [][]string{{"--token-budget", "1"}, {"--byte-upper-bound"}, {"--token-budget", "0", "--byte-upper-bound"}} {
+		if _, err := s.invoke(t.Context(), append(args, "--prompt", "create")...); err == nil {
+			t.Fatal("accepted incomplete budget", args)
+		}
+	}
+	r, err := s.invoke(t.Context(), "--prompt", "create", "--token-budget", "1", "--byte-upper-bound")
+	if !errors.Is(err, ports.ErrLimit) || r.Status != ports.Failed || r.ChargedTokens != 0 || len(r.Proposals) != 0 || s.requests.Load() != 0 {
+		t.Fatal("initial request exceeded budget", r, err)
+	}
+	if _, err := os.Stat(filepath.Join(s.work, "new.go")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("write after budget refusal")
+	}
+
+	s.flags = append(s.flags, "--session", "bounded", "--token-budget", "65536", "--byte-upper-bound")
+	p := s.do("--prompt", "create")
+	token := p.Proposals[0].Token
+	if _, err := s.invoke(t.Context(), "--action", "approve", "--token", token, "--token-budget", "65537"); !errors.Is(err, ports.ErrBinding) {
+		t.Fatal("changed budget", err)
+	}
+	done := s.do("--action", "approve", "--token", token)
+	if done.Status != ports.Completed || done.ChargedTokens <= p.ChargedTokens || done.EstimatedAttempts != 2 {
+		t.Fatal("missing accounting", done)
+	}
+	next, err := s.invoke(t.Context(), "--action", "resume", "--prompt", strings.Repeat("a", 65536))
+	if !errors.Is(err, ports.ErrLimit) || next.ChargedTokens != done.ChargedTokens || s.requests.Load() != 2 {
+		t.Fatal("over-budget continuation", err, next.Status, next.ChargedTokens, s.requests.Load())
+	}
+}
+
+type pastClock struct{}
+
+func (pastClock) Now() time.Time                                  { return time.Now().Add(-time.Hour) }
+func (pastClock) AfterFunc(d time.Duration, f func()) ports.Timer { return time.AfterFunc(d, f) }
+
+func TestCodeExpiredApproval(t *testing.T) {
+	s := newScenario(t, proposeWrite)
+	cfg := s.config()
+	cfg.Clock = pastClock{}
+	if err := (codeOptions{workspace: s.work, action: "start"}).run(t.Context(), cfg, "sample", "create", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	p := s.do("--action", "pending")
+	if len(p.Proposals) != 1 || !strings.Contains(p.Proposals[0].Blocked, "expired") {
+		t.Fatal(p)
+	}
+	token := p.Proposals[0].Token
+	if _, err := s.invoke(t.Context(), "--action", "approve", "--token", token); err == nil {
+		t.Fatal("accepted expired approval")
+	}
+	if settled := s.do("--action", "resume"); settled.Status != ports.Failed || len(settled.Proposals) != 0 || s.requests.Load() != 1 {
+		t.Fatal(settled)
+	}
+	if _, err := os.Stat(filepath.Join(s.work, "new.go")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("expired write")
 	}
 }
 
@@ -339,54 +443,80 @@ func TestCodeBoundaries(t *testing.T) {
 	}
 }
 
-// Simulate losing the result after the real write, keeping the same tool
-// definitions, policy and encrypted store across a restart.
+func TestCodeFormatterBinding(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "work")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	w, err := openWorkspace(dir, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.close()
+	if err := os.Rename(dir, dir+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := w.check(t.Context(), "package p"); err != nil || !strings.Contains(result, "changed") {
+		t.Fatal("formatter used a different directory", result, err)
+	}
+}
+
+// Inject a failure between the actual write and the durable outcome.
+// Keep the same workspace binding, approval checks and encrypted store.
+func (s *scenario) loseWriteResult(t *testing.T, token string, afterWrite func()) {
+	t.Helper()
+	w, err := openWorkspace(s.work, s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.close()
+	cfg := s.config()
+	w.configure(&cfg, "sample")
+	for i, spec := range cfg.Tools {
+		if spec.Definition.Name == "write" {
+			cfg.Tools[i].Execute = func(ctx context.Context, b json.RawMessage) (string, error) {
+				result, err := spec.Execute(ctx, b)
+				if err == nil && strings.HasPrefix(result, "written") {
+					afterWrite()
+					return "", io.ErrUnexpectedEOF
+				}
+				return result, err
+			}
+		}
+	}
+	var approved ports.ControlCommand
+	cfg.AuthorizeControl = func(_ context.Context, c ports.ControlCommand) error {
+		if c == approved && c.Kind == ports.Approve {
+			return nil
+		}
+		return ports.ErrDenied
+	}
+	rt, err := core.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close(context.Background())
+	v, err := rt.Replay(t.Context(), "local", "sample")
+	if err != nil || v.Pending == nil {
+		t.Fatal("missing approval", err)
+	}
+	w.deadline = v.Pending.Deadline
+	approved, err = (codeOptions{action: "approve", token: token}).control(v, w.report(v))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.SubmitControl(t.Context(), approved); !errors.Is(err, ports.ErrUnverified) {
+		t.Fatal(err)
+	}
+}
+
 func TestCodeUnknownOutcome(t *testing.T) {
 	s := newScenario(t, proposeWrite)
 	r := s.do("--prompt", "create")
-	func() {
-		w, err := openWorkspace(s.work, s.dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer w.close()
-		cfg := api.Options{TenantID: "local", Subject: "local", DataDir: filepath.Join(s.dir, "data"), KeyDir: filepath.Join(s.dir, "keys"),
-			HTTP: &ports.HTTPOptions{Endpoint: s.endpoint, Model: "local"}}
-		w.configure(&cfg, "sample")
-		w.deadline = *r.Deadline
-		for i, spec := range cfg.Tools {
-			if spec.Definition.Name == "write" {
-				cfg.Tools[i].Execute = func(ctx context.Context, b json.RawMessage) (string, error) {
-					if _, err := spec.Execute(ctx, b); err != nil {
-						return "", err
-					}
-					return "", io.ErrUnexpectedEOF
-				}
-			}
-		}
-		cfg.AuthorizeControl = func(_ context.Context, c ports.ControlCommand) error {
-			if c.CallID == "one" && c.Kind == ports.Approve {
-				return nil
-			}
-			return ports.ErrDenied
-		}
-		rt, err := core.New(cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rt.Close(context.Background())
-		v, err := rt.Replay(t.Context(), "local", "sample")
-		if err != nil {
-			t.Fatal(err)
-		}
-		c, err := (codeOptions{action: "approve", token: r.Proposals[0].Token}).control(v, r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := rt.SubmitControl(t.Context(), c); !errors.Is(err, ports.ErrUnverified) {
-			t.Fatal(err)
-		}
-	}()
+	s.loseWriteResult(t, r.Proposals[0].Token, func() {})
 	path := filepath.Join(s.work, "new.go")
 	if data, _ := os.ReadFile(path); string(data) != "package p" {
 		t.Fatal("write did not run")
@@ -404,5 +534,73 @@ func TestCodeUnknownOutcome(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("unknown write repeated")
+	}
+}
+
+func TestCodeCrashRecovery(t *testing.T) {
+	const crash = 77
+	if args := flag.Args(); len(args) == 5 && args[0] == "crash-after-write" {
+		s := &scenario{dir: args[1], work: args[2], endpoint: args[3]}
+		s.loseWriteResult(t, args[4], func() { os.Exit(crash) })
+		t.Fatal("did not exit after write")
+	}
+	s := newScenario(t, proposeWrite)
+	p := s.do("--prompt", "create")
+	token := p.Proposals[0].Token
+	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCodeCrashRecovery$", "--", "crash-after-write", s.dir, s.work, s.endpoint, token)
+	output, err := child.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != crash {
+		t.Fatalf("unexpected exit %v: %s", err, output)
+	}
+	path := filepath.Join(s.work, "new.go")
+	if data, err := os.ReadFile(path); err != nil || string(data) != "package p" {
+		t.Fatal("missing write", err)
+	}
+	replay := func() string {
+		var b bytes.Buffer
+		if err := run(t.Context(), []string{"replay", "--dir", s.dir, "--session", "sample"}, nil, &b); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	var before ports.ReplayView
+	raw := replay()
+	if json.Unmarshal([]byte(raw), &before) != nil || before.Status != ports.Running || before.LastSeq <= p.LastSeq || replay() != raw {
+		t.Fatal("replay changed interrupted history", before.Status, before.LastSeq)
+	}
+	v, err := s.invoke(t.Context(), "--action", "resume")
+	if !errors.Is(err, ports.ErrUnverified) || v.Status != ports.NeedsVerification || len(v.Unverified) != 1 || v.Unverified[0].CallID != "one" {
+		t.Fatal(v, err)
+	}
+	ref := v.Unverified[0].Reference
+	verify := func(conclusion string) (codeReport, error) {
+		return s.invoke(t.Context(), "--action", "verify", "--token", ref, "--conclusion", conclusion, "--evidence", "inspection")
+	}
+	uncertain, err := verify("inconclusive")
+	if !errors.Is(err, ports.ErrUnverified) || len(uncertain.Unverified) != 1 || uncertain.Unverified[0].Conclusion != ports.Inconclusive {
+		t.Fatal("cleared without evidence", uncertain, err)
+	}
+	if _, err := s.invoke(t.Context(), "--action", "resume", "--prompt", "continue"); !errors.Is(err, ports.ErrUnverified) {
+		t.Fatal("advanced while blocked", err)
+	}
+	verified, err := verify("succeeded")
+	if err != nil || len(verified.Unverified) != 0 || verified.Verification == nil || verified.Verification.Conclusion != ports.ConfirmedSuccess || verified.Verification.Evidence != "inspection" {
+		t.Fatal(verified, err)
+	}
+	if _, err := verify("failed"); err == nil {
+		t.Fatal("accepted another conclusion")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.invoke(t.Context(), "--action", "approve", "--token", token); err == nil {
+		t.Fatal("reused approval")
+	}
+	if r := s.do("--action", "resume"); r.Status != ports.Interrupted || s.requests.Load() != 1 {
+		t.Fatal("repeated work", r)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("verified write repeated")
 	}
 }
