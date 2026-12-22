@@ -15,3 +15,7 @@
 ## Before merge
 
 Keep the PR branch up to date with `main`. Both GitHub Actions checks, `verify (1.26.12)` and `verify (1.27.5)`, must pass on the latest revision, including for documentation changes.
+
+## After merge
+
+GitHub automatically deletes eligible source branches in this repository. [Check the remote and clean up your local branch](https://github.com/izhl/z-harness/blob/main/CONTRIBUTING.md#after-merge). Forks use their own settings.

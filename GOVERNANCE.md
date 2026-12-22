@@ -12,6 +12,12 @@ The required approval count is zero, so a sole maintainer can merge their own PR
 
 CI for external pull requests runs without secrets and with read-only repository permissions. Never run code from external pull requests in a workflow with write access. Keep real keys out of build arguments and logs.
 
+## Branch cleanup
+
+This repository enables GitHub's [automatic deletion of head branches](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-the-automatic-deletion-of-branches). After a PR merges, GitHub removes the source branch if the repository rules allow it. The target branch `main` stays protected.
+
+For a PR from a fork, automatic deletion requires the fork to enable this setting and the person merging the PR to have write access to the fork. Contributors [clean up their local branches](CONTRIBUTING.md#after-merge) separately.
+
 ## Versioning and releases
 
 `main` contains the source for the public development preview. There are no stable release tags yet. Public APIs and log formats may change before the first stable release. Document migration and rollback procedures for breaking changes in the changelog.

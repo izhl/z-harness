@@ -103,6 +103,8 @@ You can keep a copy of the complete module in your repository with its original 
 
 Choose a synthetic test case or improvement from the [open tasks](docs/roadmap.md). Work on a topic branch and [open a pull request](CONTRIBUTING.md#submit-a-pull-request) against `main`, even for documentation changes. Before merge, the branch must be up to date with `main` and both Go checks must pass.
 
+After merge, GitHub deletes eligible topic branches in this repository. Follow the [cleanup steps](CONTRIBUTING.md#after-merge) to verify remote deletion and remove your local branch.
+
 See the [governance and release process](GOVERNANCE.md), [security reporting instructions](SECURITY.md), and [changelog](CHANGELOG.md).
 
 ## License and ZIT
