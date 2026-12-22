@@ -1,8 +1,17 @@
-## 解决的问题与验证步骤
+## What changed and why
 
-## 检查项
+<!-- Link the related issue if available. Keep vulnerability details out of public PRs. -->
 
-- [ ] 我有权按 MIT 提交本次贡献，已说明第三方来源及必要署名，未引入未经授权的代码或材料。
-- [ ] 只包含可公开的代码和合成数据。
-- [ ] 已运行相关测试、竞态检测和独立构建验证。
-- [ ] 已说明接口、事件格式、依赖与迁移影响。
+## Verification
+
+<!-- List the commands you ran and the results. Include relevant tests, race detection, and standalone checks. -->
+
+## Contributor checklist
+
+- [ ] I have the right to contribute this work under MIT and have credited all third-party sources as required.
+- [ ] This PR contains only material suitable for publication and uses synthetic data for tests.
+- [ ] I have described any changes to public APIs, event formats, dependencies, or migration steps.
+
+## Before merge
+
+Keep the PR branch up to date with `main`. Both GitHub Actions checks, `verify (1.26.12)` and `verify (1.27.5)`, must pass on the latest revision, including for documentation changes.

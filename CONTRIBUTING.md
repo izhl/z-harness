@@ -2,6 +2,15 @@
 
 Start with the [open tasks](docs/roadmap.md). Before you begin, check for existing work and describe the problem, steps to reproduce it, and acceptance criteria in an issue. For security issues, follow the [private reporting process](SECURITY.md).
 
+## Submit a pull request
+
+Every change to `main` goes through a pull request (PR), including documentation and changes by maintainers. Direct pushes, force pushes, and deletion of `main` are blocked.
+
+1. Create a topic branch from the latest commit on `main` in `izhl/z-harness`. If you do not have write access, work in a fork.
+2. Run the [local checks](#development-setup) relevant to your change. Push your commits to the topic branch and open a PR against `izhl/z-harness:main`. Describe the change, how you verified it, and any compatibility impact.
+3. Check the [Independent Go checks](.github/workflows/ci.yml) results on the PR. Both GitHub Actions jobs, `verify (1.26.12)` and `verify (1.27.5)`, must pass before merge. If a check fails, inspect its log and push any fixes to the same branch.
+4. If `main` advances, bring your branch up to date with `main`, resolve any conflicts, and wait for both checks to pass again. A maintainer can then [merge the PR](GOVERNANCE.md#merging-changes).
+
 ## Development setup
 
 Use Go, Git, and Python 3 in a separate Git working tree. Tests use only temporary directories, synthetic data, and local loopback addresses. Everyday development requires no model account or private services.

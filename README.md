@@ -101,7 +101,9 @@ You can keep a copy of the complete module in your repository with its original 
 
 ## Contribute
 
-Choose a synthetic test case or improvement from the [open tasks](docs/roadmap.md). Read the [contribution guide](CONTRIBUTING.md), [governance and release process](GOVERNANCE.md), [security reporting instructions](SECURITY.md), and [changelog](CHANGELOG.md).
+Choose a synthetic test case or improvement from the [open tasks](docs/roadmap.md). Work on a topic branch and [open a pull request](CONTRIBUTING.md#submit-a-pull-request) against `main`, even for documentation changes. Before merge, the branch must be up to date with `main` and both Go checks must pass.
+
+See the [governance and release process](GOVERNANCE.md), [security reporting instructions](SECURITY.md), and [changelog](CHANGELOG.md).
 
 ## License and ZIT
 

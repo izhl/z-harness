@@ -1,10 +1,16 @@
 # Governance and releases
 
-The initial maintainer, `@izhl`, is responsible for public APIs, compatibility, security report triage, and releases. Document changes to maintainer permissions in a public pull request, including the scope of the change and how responsibilities will transfer. Contributors can propose changes in issues. Maintainers explain in the relevant pull request why they accepted or deferred a proposal. For changes involving permissions, log formats, or key handling, first describe the threats and failure cases and invite a second reviewer.
+The initial maintainer, `@izhl`, is responsible for public APIs, compatibility, security report triage, and releases. Document changes to maintainer permissions in a public pull request, including the scope of the change and how responsibilities will transfer. Contributors can propose changes in issues. Maintainers explain in the relevant pull request why they accepted or deferred a proposal.
 
 ## Merging changes
 
-The default branch is `main`. CI for external pull requests runs without secrets and with read-only repository permissions. Before merging, check authorization, tests, documentation, and dependencies. Never run code from external pull requests in a workflow with write access. Keep real keys out of build arguments and logs.
+The default branch, `main`, is protected. The same rules apply to contributors, maintainers, and repository administrators. All changes require a [pull request](CONTRIBUTING.md#submit-a-pull-request). Direct pushes, force pushes, and deletion of `main` are blocked.
+
+Before merging, confirm that the PR branch is up to date with `main` and that both required GitHub Actions checks have passed on the current revision. The checks are `verify (1.26.12)` and `verify (1.27.5)`. When changing the [Go matrix](.github/workflows/ci.yml), update the required check names in branch protection, the contribution guide, and the PR template together.
+
+The required approval count is zero, so a sole maintainer can merge their own PR once these conditions are met. Maintainers still review authorization, tests, documentation, and dependencies. For changes involving permissions, log formats, or key handling, first describe the threats and failure cases and invite a second reviewer.
+
+CI for external pull requests runs without secrets and with read-only repository permissions. Never run code from external pull requests in a workflow with write access. Keep real keys out of build arguments and logs.
 
 ## Versioning and releases
 
