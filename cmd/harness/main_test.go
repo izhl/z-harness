@@ -101,6 +101,9 @@ func TestCLIHTTP(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		body, err := io.ReadAll(r.Body)
+		if bytes.Contains(body, []byte(`"tools":`)) {
+			t.Error("ordinary runs must not expose tools")
+		}
 		if err != nil || r.URL.Path != "/chat" || r.Header.Get("Authorization") != "Bearer "+key ||
 			bytes.Contains(body, []byte(key)) || !bytes.Contains(body, []byte("从标准输入读取")) {
 			t.Error("请求路径、凭据或正文有误")

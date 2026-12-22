@@ -3,6 +3,13 @@ api/ports:TestPayloadDigestCompatibility
 cmd/harness:TestCLI
 cmd/harness:TestCLIFork
 cmd/harness:TestCLIHTTP
+cmd/harness:TestCodeBoundaries
+cmd/harness:TestCodeChangedAndCanceled
+cmd/harness:TestCodeConcurrentApproval
+cmd/harness:TestCodeSession
+cmd/harness:TestCodeStalePartialApproval
+cmd/harness:TestCodeTruncated
+cmd/harness:TestCodeUnknownOutcome
 examples/embed:TestCancelRunningModel
 examples/embed:TestDispatchFailure
 examples/embed:TestDispatchFailure/retry-on-resume

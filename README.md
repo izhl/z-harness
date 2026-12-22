@@ -77,6 +77,10 @@ printf '%s' 'Tell me about this book' | ./harness run --session book1 \
 
 Use HTTPS for remote endpoints. Check that you may share the session history and tool results with the model. The CLI stores state in `.z-harness/` under the current directory by default. Use `--dir` to choose a private directory. The runtime stores data and keys separately. Protect and back them up separately in deployment. Losing the keys prevents replay.
 
+## Work on local files
+
+Use [`harness code`](docs/coding.md) to opt into a workspace session. The model can read eligible files in the chosen directory. Review each proposed edit, write and `gofmt -d` check before approving it. The guide shows how to inspect pending calls, reject or cancel work, and recover after interruption. The regular `run` command keeps local tools disabled.
+
 ## Build and extract the module independently
 
 ```sh

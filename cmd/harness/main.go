@@ -22,12 +22,18 @@ import (
 
 const usage = `harness demo --offline [--session ID]
 harness run --session ID --prompt TEXT (--offline | --endpoint URL --model NAME)
+harness code --workspace DIR --dir STATE --session ID --endpoint URL --model NAME
+  [--action start|pending|approve|reject|cancel|resume|verify] [--prompt TEXT] [--token ID]
 harness resume --session ID (--offline | --endpoint URL --model NAME) [--prompt TEXT]
 harness replay --session ID
 harness fork --session ID --through SEQ [--command ID] [--offline | --endpoint URL --model NAME]
 所有命令支持 --dir，默认 .z-harness。run 省略 --prompt 时从标准输入读取。
 resume 恢复时须使用同一模型配置，省略 --prompt 仅恢复并读取当前状态。
 Ctrl+C 请求取消本轮并关闭运行时。replay 仅解密读取，不能传模型参数。`
+
+type codeOptions struct {
+	workspace, action, token, conclusion, evidence string
+}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -47,10 +53,18 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 		return err
 	}
 	mode := args[0]
-	if mode != "demo" && mode != "run" && mode != "resume" && mode != "replay" && mode != "fork" {
+	if mode != "demo" && mode != "run" && mode != "resume" && mode != "replay" && mode != "fork" && mode != "code" {
 		return errors.New(usage)
 	}
 	fs := flag.NewFlagSet(mode, flag.ContinueOnError)
+	var coding codeOptions
+	if mode == "code" {
+		fs.StringVar(&coding.workspace, "workspace", "", "Existing workspace separate from state")
+		fs.StringVar(&coding.action, "action", "start", "start, pending, approve, reject, cancel, resume or verify")
+		fs.StringVar(&coding.token, "token", "", "Proposal token, paused input ID or verification reference")
+		fs.StringVar(&coding.conclusion, "conclusion", "", "Verification result (succeeded or failed)")
+		fs.StringVar(&coding.evidence, "evidence", "", "Verification evidence reference")
+	}
 	dir := fs.String("dir", ".z-harness", "本地数据和密钥的父目录")
 	id := fs.String("session", "", "会话 ID")
 	var through uint64
@@ -128,6 +142,12 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 		}
 	} else if *key || *endpoint != "" || *model != "" || *stream {
 		return ports.ErrConfig
+	}
+	if mode == "code" {
+		if cfg.HTTP == nil || *command != "" {
+			return ports.ErrConfig
+		}
+		return coding.run(ctx, cfg, ports.SessionID(*id), *text, out)
 	}
 	if mode == "run" && *text == "" {
 		data, err := io.ReadAll(io.LimitReader(in, (1<<20)+1))
