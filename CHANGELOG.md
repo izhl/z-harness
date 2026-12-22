@@ -1,44 +1,44 @@
-# 变更记录
+# Changelog
 
-## 未发布
+## Unreleased
 
-- 自定义模型可选用 [MeteredModel](docs/event-contract.md#adapter-meter)，在已核实终态后独立报告异常用量。旧端口保持原结算规则，未闭合响应仍按预留估算。
-- 外部日志支持[可选条件接管与前缀验证](docs/event-contract.md#external-storage)。修正批内补拉反复从头扫描。具备持久前缀证明时按页交付，派发前仍核对两批原始提交。
-- 新增可选的[跨轮文本摘要](docs/context.md#text-summaries)。宿主可在空闲时压缩连续旧问答，滚动更新或撤回。保留原始历史、近期消息和用户更正，独立记录已采纳摘要的计量凭据。默认关闭，无额外模型调用。
-- 修正普通与流式文本达限被误记为工具参数截断的问题。按终态和工具片段区分 `output_truncated`、`TOOL_ARGS_TRUNCATED` 和 `response_incomplete`。缺少终态的普通响应不再交付正文。已提交的流式前缀、可信计量和旧日志保留原值。
+- Custom models can implement [MeteredModel](docs/event-contract.md#adapter-meter) to report usage independently for failed attempts after verifying the terminal state. Existing adapters retain their settlement rules. For incomplete responses, the runtime still estimates charges from the reservation.
+- External logs now support [optional conditional takeover and prefix verification](docs/event-contract.md#external-storage). Catching up from a cursor inside a batch no longer repeatedly scans the log from the beginning. With durable proof of the prefix, the runtime delivers events by page and still checks both original committed batches before dispatch.
+- Added optional [cross-turn text summaries](docs/context.md#text-summaries). While a session is idle, the host can summarize consecutive older exchanges, update the summary as the session grows, or withdraw it. The runtime preserves the original history, recent messages, and user corrections. It records metering evidence separately for each accepted summary. The feature is off by default and makes no additional model calls.
+- Fixed the classification of text output limits in streaming and non-streaming responses. The runtime now uses the terminal state and tool call fragments to distinguish `output_truncated`, `TOOL_ARGS_TRUNCATED`, and `response_incomplete`. It withholds the body of a non-streaming response that lacks a terminal state. Previously committed stream prefixes, trusted usage readings, and historical logs remain unchanged.
 
-- 支持重启后用 `CancelPaused` 授权取消指定待审轮次。按原期限裁决，取消后不再派发工具或模型请求。
-- 通过 `ReplayView.BudgetReviews` 查看尝试差额，使用 `ReconcileBudget` 按证据核账。只在已入账且累计余额充足时解除预算阻断。新增强制事件 `budget/reconciled`，旧程序遇到该事件应停止读取。
+- Authorized callers can use `CancelPaused` after a restart to cancel a specific turn awaiting approval. The original deadline governs the decision. After cancellation, the runtime dispatches no further tool calls or model requests for that turn.
+- Inspect the variance for each attempt in `ReplayView.BudgetReviews` and use `ReconcileBudget` to reconcile charges against evidence. The runtime lifts the budget block only if the charge has been booked and the cumulative budget has enough remaining balance. Added the mandatory `budget/reconciled` event. Older readers should stop when they encounter it.
 
-- 修复原生 HTTP 凭据获取失败、空值或格式无效时的预算误扣。未发送的尝试释放预留，先前已派发的尝试及历史账目不变。
-- 区分未声明、空值和冲突的流式响应标识。按可信用量结算，修复重试准备和等待中取消后的回放、归账及重投。校验预检实际限制项、第一条路由和报文摘要。
-- 先检查压缩响应声明长度，再限制编码和解码字节。按完整 SSE 错误事件判定越界，保留合法前缀。
-- 分叉发布与回执前重新核对来源和批尾，补充多根撤权与复权测试。双重压力下按已测组合继续有限预演。
-- 交接证明按会话隔离、定量淘汰，文件同步时允许其他租户继续。新增连续接管、并发读写及增长历史测量。
-- 恢复标准 [MIT 许可证](LICENSE)及原版权署名。新增 [ZIT 1.0](ZIT.md)，说明独立开发原则和项目对 Anthropic 使用的立场。另行签署的协议不增加 MIT 的使用或分发条件。
+- Fixed incorrect budget charges when native HTTP credential lookup fails or returns empty or malformed credentials. Unsent attempts release their reservations. Earlier dispatched attempts and historical ledger entries remain unchanged.
+- Distinguished absent, empty, and conflicting streaming response IDs. Settlement uses trusted usage readings. Fixed replay, accounting, and resubmission after cancellation during retry preparation or backoff. The runtime verifies the limit that actually triggered the preflight rejection, the initial route, and the payload digest.
+- The client checks a compressed response's declared length before enforcing limits on both encoded and decoded bytes. It checks complete SSE error events against the limit and preserves the valid prefix.
+- The runtime rechecks sources and the batch boundary before publishing a fork and before delivering its receipt. Added tests for revocation and restoration of access across multiple root sources. When both byte and token limits are under pressure, compaction uses the results of previous combinations to guide further previews within a fixed limit.
+- The store isolates handoff proofs by session and evicts them at a fixed capacity. Other tenants can continue working during file synchronization. Added measurements for successive takeovers, concurrent reads and writes, and growing histories.
+- Restored the standard [MIT license](LICENSE) and original copyright notice. Added [ZIT 1.0](ZIT.md) to describe independent development and the project's position on use by Anthropic. The separately signed agreement adds no conditions to use or distribution under MIT.
 
-- 增加 CLI 与 Go 会话分叉，在独立分支验证祖先来源与权限。
-- 增加路由窗口预检、完整工具组的派生视图、受控片段取回及可撤回的上下文编辑。
-- 增加 JSONL 创建意图、断点接续与租户命令绑定。复制或恢复数据时保留租户目录内的隐藏文件，不能让新旧写者交替接管同一份数据。
-- 每次交付和派发前复核分支及读回结果的根来源。修复只设字节窗口和切换路由时的预算检查，提交整理前先按真实报文预演。
-- 固定分支只解码到祖先批尾，单写者增量验证已同步批次。新增独立长会话对照程序。
-- 输入接纳前按最终视图试算预算，按阶段保留拒绝依据，已有历史与费用保持不变。
-- 自动摘录跳过受保护组，优先选择实际能消除压力的单组。受控读回、订阅和恢复复用同一写租约内可验证的数据，授权逐次复核。
-- 恢复时先闭合已派发尝试，拒绝后保留未领取项。累计账本溢出前停止派发，实际用量超过预留时保留对账证据。
-- 区分准备阶段失败、响应过大和提供方确认的输入超窗。摘要和摘录交付时复核根来源，按触发项的实际减量选组。
-- 释放和接管后按原批尾排空订阅，增加拒绝尾段与祖先重读对照。根包场景测试已迁移至 test/。
-- 原生客户端在截断或本地拒绝交付时保留可核验的最终用量。已知长度超限的 429、5xx 停止重试。提供方输入拒绝与步骤、轮次、回执在同批校验。
-- 换路前的确定性准备失败保留原尝试结果和未领取输入。同步调用按本命令返回，关闭仍等待执行者退出。
-- 自动摘录增加互补组合和全集失败后的剔除预演。旧订阅可复用同一存储中紧邻写者验证过的追加证据，逐帧重查权限。
-- 原生客户端先核验响应边界。跨界事件不进入审核，非法工具参数仍按可信最终用量结算。失败批次在写前及重放时双向校验。
-- 重试原路由时核对冻结报文与计量依据。新增 `metering/v1` 和 `context/proposal-rejected`，旧版写者遇到这些记录会停止。拒绝显式提案后保留原视图，自动整理在 24 次预演内尝试互补组和反向剔除。
-- 连续接管后，旧订阅可复用已验证的追加关系，仍逐帧核权并在原释放事件后关闭。
-- 同时复测七条历史升级路径。新增分叉与整理事件需要新版读取器，回退前应恢复升级前备份。
-- 增加独立 Go 模块、可嵌入运行时、单机命令行和离线回显示例。
-- 增加加密 JSONL 格式 1、写租约、命令去重、事件订阅、只读重放和中断闭合。
-- 增加原生 Chat Completions 客户端、本地模拟服务、工具校验与审批、未知写入结果核验。
-- 增加独立提取和无本地替换的跨模块验证。
+- Added session forking to the CLI and Go API. Each independent branch verifies its ancestor sources and permissions.
+- Added per-route context window checks, derived views that preserve complete tool groups, controlled readback of source fragments, and reversible context edits.
+- Added JSONL creation intents, recovery from interruption points, and tenant-scoped command bindings. Preserve hidden files in the tenant directory when copying or restoring data. Never let old and new writers alternate control of the same data.
+- The runtime rechecks the root sources of branches and readback results before each delivery and dispatch. Fixed budget checks for byte-only windows and route changes. Compaction now previews the actual payload before committing.
+- Branch decoding now stops at the selected ancestor batch boundary. A single writer incrementally verifies synchronized batches. Added a standalone comparison tool for long sessions.
+- The runtime estimates the budget against the final view before admitting input and preserves the evidence for each rejection at the stage where it occurred. Existing history and charges remain unchanged.
+- Automatic excerpting skips protected groups and prefers a single group that actually relieves pressure. Controlled readback, subscriptions, and recovery reuse verifiable data within the same write lease and recheck authorization on every use.
+- Recovery first closes out dispatched attempts. Rejection preserves unclaimed items. The runtime stops dispatch before the cumulative ledger can overflow and retains reconciliation evidence when actual usage exceeds the reservation.
+- Distinguished preparation failures, oversized responses, and provider-confirmed input window overflows. The runtime rechecks root sources when delivering summaries and excerpts. Group selection uses the actual reduction in the metric that triggered compaction.
+- After release and takeover, subscriptions drain only through the original batch boundary. Added comparisons for log tails after rejection and for rereading ancestors. Moved cross-package scenarios for the root package to test/.
+- The native client preserves verifiable final usage when output is truncated or local policy blocks delivery. It stops retrying 429 and 5xx responses whose known length exceeds the limit. The runtime validates a provider's input rejection together with the step, turn, and receipt in the same batch.
+- A deterministic preparation failure before a route change preserves the original attempt's outcome and any unclaimed input. Synchronous calls return the result of their own command. Shutdown still waits for the worker to exit.
+- Automatic excerpting now previews complementary combinations and tries removing groups when the full set fails. Existing subscriptions can reuse append evidence verified by the immediately succeeding writer in the same store. They still recheck permissions for each frame.
+- The native client checks response boundaries before review. Events that cross the limit never reach review. Invalid tool arguments still incur charges based on trusted final usage. The runtime checks failure batches for consistency in both directions before writing and during replay.
+- Retries on the original route verify the frozen payload and the basis for metering. Added `metering/v1` and `context/proposal-rejected`. Older writers stop when they encounter these records. Rejecting an explicit proposal preserves the previous view. Automatic compaction tries complementary groups and removes groups in reverse order within a limit of 24 previews.
+- After successive takeovers, existing subscriptions can reuse proof that writers only appended to the log. They still check authorization for each frame and close after the original release event.
+- Retested seven historical upgrade paths together. New fork and compaction events require an updated reader. Restore the pre-upgrade backup before rolling back.
+- Added a standalone Go module, an embeddable runtime, a single-host CLI, and an offline echo example.
+- Added encrypted JSONL format 1, write leases, command deduplication, event subscriptions, read-only replay, and recovery that closes out interrupted work.
+- Added a native Chat Completions client, a local mock service, tool validation and approval, and verification of writes with unknown outcomes.
+- Added standalone module extraction and cross-module verification without local replacements.
 
-- 增加持久收件箱、逐帧与整条输出审核、预算重试、备用模型、工具发现与受限执行端口。
-- 增加审批逐项决议、独立复核、时钟注入、三档幂等性、声明缺口修复和控制命令审计。
-- 从首个开发提交的格式 1 合成日志验证重放和续写。保留原格式号，新事件载荷增加可选字段。旧程序不承诺读取新程序写入的事件，升级前应分别备份数据和密钥。
+- Added a durable inbox, per-frame and whole-response output review, budget-aware retries, fallback models, tool discovery, and a restricted execution port.
+- Added per-item approval decisions, independent review, an injectable clock, three levels of idempotency, recovery of missing tool call declarations, and an audit trail for control commands.
+- Verified replay and continued writes using a synthetic format 1 log from the first development commit. The format number stays the same. New event payloads include optional fields. Older programs may be unable to read events written by newer ones. Back up data and keys separately before upgrading.

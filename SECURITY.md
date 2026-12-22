@@ -1,13 +1,13 @@
-# 安全报告
+# Reporting security vulnerabilities
 
-请勿在公开 Issue、PR 或附件中披露漏洞细节。请优先使用 [GitHub 私密漏洞报告](https://github.com/izhl/z-harness/security/advisories/new)。若入口不可用，请通过既有私密渠道联系维护者 `@izhl`。没有可用私密渠道时，可公开请求启用该入口，不附任何细节。
+Keep vulnerability details out of public issues, pull requests, and attachments. Please use [GitHub private vulnerability reporting](https://github.com/izhl/z-harness/security/advisories/new) whenever possible. If that option is unavailable, contact the maintainer, `@izhl`, through an established private channel. If you have no private channel, you may publicly request that the maintainer enable private reporting. Omit all vulnerability details from that request.
 
-报告请包含提交 ID、Go 版本、操作系统、最小合成复现、预期与实际行为。不要上传真实日志、密钥、业务数据或完整环境变量。维护者私下确认影响、协调修复与回归，再公布受影响范围和升级建议。
+Include the commit ID, Go version, operating system, a minimal reproduction using synthetic data, and the expected and actual behavior. Do not upload real logs, keys, business data, or a full dump of environment variables. The maintainer assesses the impact privately and coordinates the fix and regression testing before publishing the affected scope and upgrade guidance.
 
-## 信任边界
+## Trust boundaries
 
-- 当前是单机开发版。宿主负责认证、授权、凭据、出网和工具隔离。CLI 默认是本机单用户，没有多用户鉴权。不要直接对公网提供此入口。
-- 进程内工具、注入的存储和模型适配器与宿主同权限。它们必须响应取消。不要运行不受信脚本、任意 shell 或可执行下载内容。
-- API 返回的回放、收执和订阅可能包含明文。按敏感数据管理，不直接转给外部客户端。模型返回的参数、文本和工具结果均需按不受信数据处理。
-- 内置加密保护事件正文。可见的元数据包括路径中的租户与会话 ID、批次边界、大小和序号。密钥是本地独立文件，能同时访问日志与密钥的主体可以解密。该实现无法防御同一用户控制的主机或整体恢复到旧备份。
-- 使用受控的私有本地路径。不要同步密钥到代码仓库，分别备份并验证恢复。不要在模型 URL 中携带凭据。
+- This development preview runs on a single host. The host application is responsible for authentication, authorization, credentials, outbound network access, and tool isolation. The CLI defaults to local, single-user operation and provides no multi-user authentication or authorization. Do not expose it directly to the public internet.
+- In-process tools and host-supplied storage and model adapters run with the host's privileges. They must honor cancellation. Do not run untrusted scripts, arbitrary shell commands, or downloaded executables.
+- Replay results, receipts, and subscriptions returned by the API may contain plaintext. Treat them as sensitive data and avoid forwarding them directly to external clients. Treat model-generated arguments and text, as well as tool results, as untrusted input.
+- Built-in encryption protects event payloads. Metadata remains visible, including tenant and session IDs in paths, batch boundaries, sizes, and sequence numbers. Keys reside in separate local files. Anyone with access to both the logs and the keys can decrypt the payloads. This design cannot protect against someone who controls the host under the same user account or against a full rollback to an older backup.
+- Use private local paths with controlled access. Keep keys out of source repositories. Back up data and keys separately and verify that you can restore them. Never put credentials in model endpoint URLs.

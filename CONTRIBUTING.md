@@ -1,10 +1,10 @@
-# 贡献指南
+# Contributing to z-harness
 
-欢迎从[可认领任务](docs/roadmap.md)开始。先在 Issue 中说明希望解决的问题、复现步骤和验收方法，确认没有重复工作。安全问题请走[私密报告流程](SECURITY.md)。
+Start with the [open tasks](docs/roadmap.md). Before you begin, check for existing work and describe the problem, steps to reproduce it, and acceptance criteria in an issue. For security issues, follow the [private reporting process](SECURITY.md).
 
-## 最小开发环境
+## Development setup
 
-在独立 Git 工作树使用 Go、Git 和 Python 3。测试只使用临时目录、合成数据与本地回环地址。日常开发不需要模型账户或私有服务。
+Use Go, Git, and Python 3 in a separate Git working tree. Tests use only temporary directories, synthetic data, and local loopback addresses. Everyday development requires no model account or private services.
 
 ```sh
 export GOWORK=off GOTOOLCHAIN=local GOPROXY=off
@@ -14,16 +14,16 @@ go test -race -count=1 ./...
 python3 scripts/check-standalone.py
 ```
 
-`gofmt -l` 应无输出。改动时先添加能复现问题的测试，再运行以上检查。修改 API 时也更新外部使用示例。为便于评审，一份 PR 解决一个问题。
+`gofmt -l` should print nothing. Start each fix with a test that reproduces the problem, then run the checks above. If you change an API, update the examples that show how external applications use it. Keep each pull request focused on one issue to make review easier.
 
-根包的跨包场景测试统一放在 [test/](test/)，可单独运行 `go test -count=1 ./test`。子包的单元测试、CLI 和独立嵌入示例测试保留在各自包内。全量验证使用 `go test ./...`，仅运行 `go test .` 不会执行这些测试。
+Cross-package scenarios for the root package live in [test/](test/). Run them separately with `go test -count=1 ./test`. Unit tests for subpackages, CLI tests, and tests for the standalone embedding example stay in their respective packages. Run `go test ./...` for the full suite. Running only `go test .` skips these tests.
 
-## 代码与数据边界
+## Code and data boundaries
 
-- `api/ports` 只依赖标准库。`api` 可依赖 `api/ports`。调用方只使用根包与两个公共包。共享错误用 `errors.Is` 或 `errors.As` 判断。
-- 内核保持领域无关。业务规则、部署配置和第三方适配器由宿主注入。引入依赖前讨论必要性、许可证、维护情况、替代方案、模块图和离线构建影响。
-- 修改持久格式时提交旧样本、正反例、兼容性说明和回滚办法。禁止重用已发布事件名表达新语义。
-- 并发变更要覆盖取消、资源释放、失败和竞态。日志和测试不得包含真实输入、凭据、内部地址或生产轨迹。
-- 请确认有权按 [MIT](LICENSE) 提交贡献，披露第三方来源、修改范围和必要署名。参照 [ZIT](ZIT.md) 中的独立开发说明，可以研究 Claude Code 公开的设计思路并自行实现，不得提交未经授权的第三方实现、提示词或私有材料。贡献无需签署 ZIT。尊重其他参与者，评审意见应具体指向可验证的行为。
+- `api/ports` depends only on the standard library. `api` may import `api/ports`. Consumers should use only the root package and these two public packages. Check shared errors with `errors.Is` or `errors.As`.
+- Keep the kernel independent of any business domain. The host supplies business rules, deployment configuration, and third-party adapters. Before adding a dependency, discuss why it is needed, its license and maintenance status, alternatives, and its impact on the module graph and offline builds.
+- For changes to a persistent format, include fixtures from previous versions, valid and invalid examples, compatibility notes, and rollback instructions. Never give a published event name a new meaning.
+- Test concurrency changes for cancellation, resource release, failures, and data races. Keep real inputs, credentials, internal addresses, and production traces out of logs and tests.
+- Confirm that you have the right to contribute your work under [MIT](LICENSE). Identify third-party sources, describe your changes, and include any required attribution. As the independent development statement in [ZIT](ZIT.md) explains, you may study publicly documented design ideas behind Claude Code and implement them independently. Do not contribute third-party implementations, prompts, or private materials without authorization. You do not need to sign ZIT to contribute. Treat other participants with respect and give specific review feedback about behavior others can verify.
 
-维护者检查来源、接口兼容、事件语义、测试及依赖后合并。需要更新的设计先在 Issue 中说明，记录影响和取舍。
+Maintainers review provenance, API compatibility, event semantics, tests, and dependencies before merging. If a proposal requires a design change, describe its impact and trade-offs in an issue first.

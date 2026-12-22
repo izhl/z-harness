@@ -1,17 +1,17 @@
-# 维护和发布
+# Governance and releases
 
-初始维护账号为 `@izhl`，负责公开接口、兼容性、安全报告分流和发布。维护权限变更通过公开 PR 记录范围和交接方式。贡献者可在 Issue 提案，维护者在相关 PR 说明采纳或推迟的理由。涉及权限、日志格式和密钥处理时，先列明威胁与失败样本，并邀请另一位审阅者复核。
+The initial maintainer, `@izhl`, is responsible for public APIs, compatibility, security report triage, and releases. Document changes to maintainer permissions in a public pull request, including the scope of the change and how responsibilities will transfer. Contributors can propose changes in issues. Maintainers explain in the relevant pull request why they accepted or deferred a proposal. For changes involving permissions, log formats, or key handling, first describe the threats and failure cases and invite a second reviewer.
 
-## 合入
+## Merging changes
 
-主分支为 `main`。外部 PR 只运行无密钥、只读仓库权限的 CI。合入前核对授权、测试、文档与依赖。禁止用有写权限的工作流运行外部 PR 代码。禁止在构建参数或日志内传递真实密钥。
+The default branch is `main`. CI for external pull requests runs without secrets and with read-only repository permissions. Before merging, check authorization, tests, documentation, and dependencies. Never run code from external pull requests in a workflow with write access. Keep real keys out of build arguments and logs.
 
-## 版本
+## Versioning and releases
 
-`main` 提供公开开发版源码，尚无稳定版本标签。首个稳定版之前，公开接口和日志格式可能调整。破坏性改动要在变更记录里列明迁移和回退方法。发版按以下流程进行。
+`main` contains the source for the public development preview. There are no stable release tags yet. Public APIs and log formats may change before the first stable release. Document migration and rollback procedures for breaking changes in the changelog.
 
-1. 核对[来源记录](docs/provenance.md)、私密报告入口、依赖声明、提交历史与发布范围。确认有权按 [MIT](LICENSE) 发布全部贡献，保留历史版本各自的许可。仓库中的 [ZIT](ZIT.md) 是公开声明和独立协议模板。维护者不得将贡献、下载或使用视作签署，也不得在未经授权时代表贡献者签约。
-2. 选择经审阅的干净提交，使用两套工具链运行 CI，独立抽取并验证外部消费工程。发布新格式前用上一版本日志测试只读与恢复路径。
-3. 更新 `CHANGELOG.md`，列出兼容范围、迁移步骤、已知限制。使用不可移动的 `vMAJOR.MINOR.PATCH` 标签。Go 模块在 v2 及以上使用对应主版本路径。测试代理版本不作发行标签。
-4. 发布提交 ID、源码归档及 SHA-256 校验和。二进制发行包附项目与工具链所需许可声明。若发现缺陷，发布修正版并说明受影响版本。禁止静默重打同一标签。
-5. 使用方自行选择升级时间。升级前备份会话与密钥，验证新写入的数据能否由回退版本读取。
+1. Review the [provenance records](docs/provenance.md), private reporting channel, dependency declarations, commit history, and release scope. Confirm the right to publish all contributions under [MIT](LICENSE) and preserve the license that accompanied each earlier version. The repository's [ZIT](ZIT.md) contains a public statement and a separate agreement template. Maintainers must never treat contributing, downloading, or using the project as signing the agreement. They may sign on a contributor's behalf only with authorization.
+2. Choose a clean, reviewed commit. Run CI with both Go toolchains, extract the module independently, and verify it in an external consumer project. Before releasing a new format, use logs from the previous version to test read-only access and recovery.
+3. Update `CHANGELOG.md` with the scope of compatibility, migration steps, and known limitations. Use an immutable `vMAJOR.MINOR.PATCH` tag. For v2 and later, include the corresponding major version in the Go module path. Do not create release tags for versions used by the test proxy.
+4. Publish the commit ID, source archive, and SHA-256 checksum. Include the license notices required by the project and toolchain in binary distributions. If a defect surfaces, publish a corrected version and identify the affected versions. Never silently move an existing tag.
+5. Users decide when to upgrade. Before upgrading, back up sessions and keys and check whether the version you would roll back to can read newly written data.
