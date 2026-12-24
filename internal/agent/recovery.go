@@ -29,6 +29,11 @@ func (h *handle) recoverTurn(ctx context.Context) error {
 		h.noteRetryStop("")
 		return h.closeTurn(ctx, ports.Canceled, true)
 	}
+	// A claimed feedback command with no step has no reservation or
+	// dispatch yet. Its input and original receipt were matched on load.
+	if s.Task != nil && s.Turn != s.Task.ID && s.Step == 0 && s.Claim != nil && s.Claim.ID == s.Turn {
+		return nil
+	}
 	if s.Retry || (s.Continue && s.Claim == nil) {
 		return nil
 	}
@@ -146,7 +151,7 @@ func (h *handle) closeTurn(ctx context.Context, status ports.Status, recovering 
 	continuable := h.declined == nil && (h.failure == "interrupted" || h.failure == "not_dispatched" || h.failure == "outcome_unknown" || h.failure == "policy_buffer_lost")
 	// Steering cannot cause another model request after losing a
 	// dispatched correction. Committed tool results keep their usual handoff.
-	if s.RecoveringWindow() && !s.Anchor || s.Sent && (s.Auto != nil || s.Feedback != nil && s.Feedback.CorrectTruncated) {
+	if s.Task != nil && (s.Sent || len(s.Calls) > 0) || s.RecoveringWindow() && !s.Anchor || s.Sent && (s.Auto != nil || s.Feedback != nil && s.Feedback.CorrectTruncated) {
 		continuable = false
 	}
 	batch = append(batch, h.discard(h.failure)...)

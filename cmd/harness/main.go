@@ -25,10 +25,10 @@ const usage = `harness demo --offline [--session ID]
 harness run --session ID --prompt TEXT (--offline | --endpoint URL --model NAME)
 harness code --workspace DIR --dir STATE --session ID --endpoint URL --model NAME
   [--action start|pending|approve|reject|cancel|resume|verify] [--prompt TEXT] [--token ID]
-  [--hook-trace] [--hook-read-only] [--stream | --live]
+  [--require read:PATH | --require write:PATH] [--hook-trace] [--hook-read-only] [--stream | --live]
   [--auto-compact [--context-tokens N]] [--repeat-reminder] [--correct-truncated] [--go-test] [--token-budget N --byte-upper-bound] [--conclusion RESULT --evidence ID]
 harness resume --session ID (--offline | --endpoint URL --model NAME) [--prompt TEXT]
-harness replay --session ID [--after SEQ]
+harness replay --session ID [--after SEQ] [--workspace DIR --require KIND:PATH ...]
 run, code and resume: --live enables SSE and interactive commands on stdin (progress on stderr).
 resume and code --action resume: --after SEQ selects a progress suffix.
 harness fork --session ID --through SEQ [--command ID] [--offline | --endpoint URL --model NAME]
@@ -37,6 +37,8 @@ resume 恢复时须使用同一模型配置，省略 --prompt 仅恢复并读取
 Ctrl+C 请求取消本轮并关闭运行时。replay 仅解密读取，不能传模型参数。`
 
 type codeOptions struct {
+	requirements                                   []string
+	readOnly                                       bool
 	live                                           *console
 	after                                          *ports.EventSeq
 	workspace, action, token, conclusion, evidence string
@@ -71,6 +73,16 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 	var correctTruncated, repeatReminder, autoCompact bool
 	var hookTrace, hookReadOnly bool
 	var contextTokens int
+	if mode == "code" || mode == "replay" {
+		fs.Func("require", "Require a recorded read:PATH or write:PATH (repeat in order, up to 16)", func(value string) error {
+			if len(coding.requirements) >= 16 || len(value) > 518 {
+				return ports.ErrConfig
+			}
+			coding.requirements = append(coding.requirements, value)
+			return nil
+		})
+		fs.StringVar(&coding.workspace, "workspace", "", "Existing workspace separate from state")
+	}
 	if mode == "code" {
 		fs.BoolVar(&hookTrace, "hook-trace", false, "Write best-effort lifecycle JSON lines to stderr (no inputs or results)")
 		fs.BoolVar(&hookReadOnly, "hook-read-only", false, "Veto write, edit and go_test after approval (repeat for all writable operations)")
@@ -79,7 +91,6 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 		fs.BoolVar(&repeatReminder, "repeat-reminder", false, "Advise after 3, 5 and 8 identical reads or checks (repeat this flag on resume and approval)")
 		fs.BoolVar(&correctTruncated, "correct-truncated", false, "Request a complete tool batch once per turn after an output limit (extra step and usage, repeat on resume and approval)")
 		fs.BoolVar(&coding.goTest, "go-test", false, "Run approved tests and repair a reviewed Go package on macOS")
-		fs.StringVar(&coding.workspace, "workspace", "", "Existing workspace separate from state")
 		fs.StringVar(&coding.action, "action", "start", "start, pending, approve, reject, cancel, resume or verify")
 		fs.StringVar(&coding.token, "token", "", "Proposal token, paused input ID or verification reference")
 		fs.StringVar(&coding.conclusion, "conclusion", "", "Verification result (succeeded, failed or inconclusive)")
@@ -197,8 +208,16 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 		cfg.Observer = coding.live
 	}
 	coding.after = after
+	if mode == "replay" && (len(coding.requirements) > 0 || coding.workspace != "") {
+		if len(coding.requirements) == 0 || coding.workspace == "" {
+			return ports.ErrConfig
+		}
+		coding.action = "replay"
+		return coding.run(ctx, cfg, ports.SessionID(*id), "", out)
+	}
 	if mode == "code" {
-		if cfg.HTTP == nil || *command != "" {
+		coding.readOnly = hookReadOnly
+		if cfg.HTTP == nil || *command != "" || coding.action == "replay" {
 			return ports.ErrConfig
 		}
 		if autoCompact {

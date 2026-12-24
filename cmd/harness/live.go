@@ -39,6 +39,10 @@ func checkCursor(ctx context.Context, rt api.Runtime, id ports.SessionID, after 
 }
 
 func writeProgress(ctx context.Context, rt api.Runtime, id ports.SessionID, after ports.EventSeq, out io.Writer) error {
+	return writePage(ctx, rt, id, after, out, nil)
+}
+
+func writePage(ctx context.Context, rt api.Runtime, id ports.SessionID, after ports.EventSeq, out io.Writer, delivery *completion) error {
 	page, err := rt.(api.LiveRuntime).Progress(ctx, "local", id, after)
 	if err != nil {
 		return err
@@ -46,7 +50,16 @@ func writeProgress(ctx context.Context, rt api.Runtime, id ports.SessionID, afte
 	for i := range page.Events {
 		page.Events[i].Text = consoleText(page.Events[i].Text)
 	}
-	return json.NewEncoder(out).Encode(page)
+	return json.NewEncoder(out).Encode(struct {
+		ports.ProgressPage
+		Completion *completion `json:"completion,omitempty"`
+	}{page, delivery})
+}
+
+type completion struct {
+	Status  string           `json:"status"`
+	Reason  string           `json:"reason"`
+	Missing []ports.TaskItem `json:"missing,omitempty"`
 }
 
 type reviewChoice struct {

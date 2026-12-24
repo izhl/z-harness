@@ -48,6 +48,14 @@ func New(o api.Options) (api.Runtime, error) {
 	if !validText(o.Subject, 256) || o.TenantID == "" || !utf8.ValidString(o.Profile) || len(o.SystemPrompt) > 1<<20 || !utf8.ValidString(o.SystemPrompt) {
 		return nil, ports.ErrConfig
 	}
+	if o.Task.ID != "" {
+		if !validText(o.Task.ID, 256) || o.Task.Check == nil && (o.Model != nil || o.HTTP != nil || o.Offline) || o.FilterInput != nil || o.MaxAttempts > 1 || o.MaxAttempts < 0 {
+			return nil, ports.ErrConfig
+		}
+		o.MaxAttempts = 1
+	} else if o.Task.Check != nil {
+		return nil, ports.ErrConfig
+	}
 	legacy := o
 	hardBudget := o.TokenBudget != 0 || o.MaxTurnTokens != 0 || o.MaxCostMicros != 0
 	if legacy.MaxSteps == 0 {
@@ -179,6 +187,9 @@ func (r *runtime) readFrom(ctx context.Context, log ports.SessionLog, t ports.Te
 }
 
 func (r *runtime) authorized(ctx context.Context, log ports.SessionLog, s *projection.State, historical bool) (*projection.State, error) {
+	if !r.matchesTask(s) {
+		return nil, ports.ErrBinding
+	}
 	if s.Subject != r.cfg.Subject || (s.TextKeep() != 0 || s.Auto != nil && s.Auto.Controlled) && r.cfg.AuthorizeContext == nil {
 		return nil, ports.ErrDenied
 	}
@@ -260,7 +271,11 @@ func (r *runtime) open(ctx context.Context, t ports.TenantID, id ports.SessionID
 	owner := rand.Text()
 	acquired := event.New("session/lease-acquired", event.Data{Subject: r.cfg.Subject})
 	if create {
-		initial := []ports.SessionEvent{event.New("session/created", event.Data{Subject: r.cfg.Subject, Binding: r.binding, Extension: r.extension, TextKeep: r.textKeep(), Auto: r.autoPolicy()}), acquired}
+		initial := []ports.SessionEvent{event.New("session/created", event.Data{Subject: r.cfg.Subject, Binding: r.binding, Extension: r.extension, TextKeep: r.textKeep(), Auto: r.autoPolicy()})}
+		if policy := r.taskConfig(); policy != nil {
+			initial = append(initial, event.New("task/configured", event.Data{Task: policy}))
+		}
+		initial = append(initial, acquired)
 		if r.cfg.SystemPrompt != "" {
 			initial = append(initial, event.New("system/message-set", event.Data{Message: &ports.Message{Role: "system", Content: r.cfg.SystemPrompt}}))
 		}

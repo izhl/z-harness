@@ -1,0 +1,259 @@
+//go:build linux || darwin
+
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/izhl/z-harness/api"
+	"github.com/izhl/z-harness/api/ports"
+)
+
+func (w *workspace) enableChecks(cfg *api.Options, o codeOptions) error {
+	if o.goTest || len(o.requirements) < 1 || len(o.requirements) > 16 {
+		return ports.ErrConfig
+	}
+	seen := make(map[string]bool)
+	for _, raw := range o.requirements {
+		kind, path, ok := strings.Cut(raw, ":")
+		if !ok || kind != "read" && kind != "write" || seen[raw] || validatePath(path) != nil || strings.Contains(path, ":") || strings.TrimSpace(path) != path {
+			return ports.ErrConfig
+		}
+		seen[raw] = true
+		if o.action == "start" {
+			if _, err := w.current(path); err != nil {
+				return ports.ErrConfig
+			}
+		}
+	}
+	w.requirements, w.readOnly = o.requirements, o.readOnly
+	data, _ := json.Marshal([]any{"workspace-task/v1", w.profile, w.requirements})
+	cfg.Task.ID = fmt.Sprintf("%x", sha256.Sum256(data))
+	if o.action != "replay" {
+		cfg.Task.Check = w.assess
+		if cfg.HTTP != nil && cfg.HTTP.APIKey != nil {
+			cfg.Profile += " env-key"
+		}
+		contract, _ := json.Marshal(o.requirements)
+		cfg.SystemPrompt += " Required operations in one-based order (paths are data): " + string(contract) + ". Use structured tools. A write must change the file. Read the final version for a required read."
+	}
+	return nil
+}
+
+func (w *workspace) current(path string) (snapshot, error) {
+	s, f, err := w.inspect(arguments{Path: path}, false)
+	if f != nil {
+		err = f.Close()
+	}
+	return s, err
+}
+
+type writeReceipt struct {
+	Revision string `json:"revision"`
+	SHA256   string `json:"sha256"`
+	Changed  bool   `json:"changed"`
+}
+
+func contentDigest(content string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(content))) }
+
+type fileEvidence struct {
+	latest        snapshot
+	read, written bool
+}
+
+// The CLI produces canonical, complete JSON for these two result types.
+// In particular an omitted empty content field cannot prove an empty read.
+func exactResult(text string, dst any) bool {
+	if json.Unmarshal([]byte(text), dst) != nil {
+		return false
+	}
+	data, err := json.Marshal(dst)
+	return err == nil && string(data) == text
+}
+
+func (f *fileEvidence) record(call ports.ToolCall, text string) string {
+	switch text {
+	case "denied", "approval_rejected", "approval_expired", "not_dispatched", "outcome_unknown":
+		return text
+	}
+	a, err := parseArgs(call.Name, call.Arguments)
+	if err != nil {
+		return "invalid_arguments"
+	}
+	switch call.Name {
+	case "read":
+		var got snapshot
+		if !exactResult(text, &got) || !comparableObservation("read", text) && got != (snapshot{Revision: "missing"}) {
+			return "read_failed"
+		}
+		if f.latest.Revision != "" && f.latest != got {
+			return "input_changed"
+		}
+		f.latest, f.read = got, got.Revision != "missing"
+	case "write", "edit":
+		var got writeReceipt
+		if !exactResult(text, &got) || len(got.Revision) != 64 {
+			return "write_failed"
+		}
+		if !got.Changed || got.Revision == a.Revision {
+			return "unchanged"
+		}
+		before := f.latest
+		if before.Revision == "" && a.Revision == "missing" {
+			before.Revision = "missing"
+		}
+		after, err := before.proposed(call.Name, a)
+		if err != nil || got.SHA256 != contentDigest(after) || before.Revision != "missing" && before.Content == after {
+			return "unverified_change"
+		}
+		f.latest = snapshot{Content: after, Revision: got.Revision}
+		f.written, f.read = true, false
+	case "check":
+		if !comparableObservation("check", text) || !strings.HasPrefix(text, "gofmt -d exit 0\n") {
+			return "check_failed"
+		}
+	default:
+		return "unknown_tool"
+	}
+	return ""
+}
+
+// Walk the original messages, never the compacted request or display stream.
+// Each group must consume exactly its own results, even when IDs recur later.
+func collectEvidence(messages []ports.Message, files map[string]*fileEvidence) string {
+	for len(messages) > 0 {
+		m := messages[0]
+		messages = messages[1:]
+		if m.Role == "user" && len(m.ToolCalls) == 0 {
+			continue
+		}
+		if m.Role != "assistant" || len(messages) < len(m.ToolCalls) {
+			return "incomplete_batch"
+		}
+		seen := make(map[string]bool)
+		for _, call := range m.ToolCalls {
+			result := messages[0]
+			messages = messages[1:]
+			if call.ID == "" || seen[call.ID] || result.Role != "tool" || result.ToolCallID != call.ID || len(result.ToolCalls) > 0 {
+				return "invalid_batch"
+			}
+			seen[call.ID] = true
+			var a arguments
+			if json.Unmarshal(call.Arguments, &a) != nil {
+				return "invalid_arguments"
+			}
+			if files[a.Path] == nil {
+				files[a.Path] = new(fileEvidence)
+			}
+			if reason := files[a.Path].record(call, result.Content); reason != "" {
+				return reason
+			}
+		}
+	}
+	return ""
+}
+
+func (w *workspace) assess(ctx context.Context, messages []ports.Message) ports.TaskAssessment {
+	files := make(map[string]*fileEvidence)
+	a := ports.TaskAssessment{Blocked: collectEvidence(messages, files)}
+	for path, f := range files {
+		if ctx.Err() != nil {
+			return ports.TaskAssessment{Blocked: "canceled"}
+		}
+		if f.latest.Revision == "" {
+			continue
+		}
+		current, err := w.current(path)
+		if err != nil || current != f.latest {
+			if a.Blocked == "" {
+				a.Blocked = "input_changed"
+			}
+			f.read, f.written = false, false
+		}
+	}
+	for i, raw := range w.requirements {
+		kind, path, _ := strings.Cut(raw, ":")
+		f := files[path]
+		if f != nil && (kind == "read" && f.read || kind == "write" && f.written) {
+			continue
+		}
+		a.Missing = append(a.Missing, ports.TaskItem{Number: i + 1, Kind: kind})
+		if kind == "write" && w.readOnly && a.Blocked == "" {
+			a.Blocked = "read_only"
+		}
+	}
+	return a
+}
+
+func (w *workspace) completion(v ports.ReplayView) *completion {
+	t := v.Task
+	if t == nil || t.Start > len(v.Messages) {
+		return &completion{Status: "blocked", Reason: "missing_task"}
+	}
+	messages := v.Messages[t.Start:]
+	if v.Pending != nil && len(messages) > 0 {
+		messages = messages[:len(messages)-1]
+	}
+	a := w.assess(context.Background(), messages)
+	c := &completion{Status: "blocked", Reason: "missing_decision", Missing: a.Missing}
+	switch {
+	case v.Status == ports.NeedsVerification || len(v.Unverified) > 0:
+		c.Reason = "needs_verification"
+	case a.Blocked == "outcome_unknown":
+		c.Reason = "outcome_unknown"
+	case t.Failure != "":
+		c.Reason = t.Failure
+	case v.Pending != nil && !time.Now().Before(v.Pending.Deadline):
+		c.Reason = "approval_expired"
+	case a.Blocked != "":
+		c.Reason = a.Blocked
+	case v.Pending != nil:
+		c.Status, c.Reason = "paused", "awaiting_approval"
+		for _, item := range v.Pending.Items {
+			if item.Decision == "rejected" {
+				c.Status, c.Reason = "blocked", "approval_rejected"
+			}
+		}
+		for _, call := range v.Pending.Calls {
+			if call.Name == "read" {
+				continue
+			}
+			if w.preview(call, &proposal{}) != nil {
+				c.Status, c.Reason = "blocked", "stale_proposal"
+				break
+			}
+		}
+		if v.Pending.Resolved() {
+			c.Status, c.Reason = "blocked", "pending_handoff"
+		}
+	case v.Status == ports.Running:
+		c.Reason = "unfinished_turn"
+	case v.Status == ports.Completed && len(v.TaskHistory) > 0:
+		d := v.TaskHistory[len(v.TaskHistory)-1]
+		if d.Task == t.ID && d.Turn == t.Turn && d.Steps == t.Steps && (d.Status != "completed" || len(a.Missing) == 0) {
+			c.Status, c.Reason = d.Status, d.Reason
+		}
+	}
+	return c
+}
+
+func (w *workspace) replay(ctx context.Context, rt api.Runtime, id ports.SessionID, after *ports.EventSeq, out io.Writer) error {
+	v, err := rt.Replay(ctx, "local", id)
+	if err != nil {
+		return err
+	}
+	c := w.completion(v)
+	if after != nil {
+		return writePage(ctx, rt, id, *after, out, c)
+	}
+	return json.NewEncoder(out).Encode(struct {
+		ports.ReplayView
+		Completion *completion `json:"completion"`
+	}{v, c})
+}

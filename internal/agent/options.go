@@ -105,6 +105,9 @@ func extension(o api.Options) string {
 	if o.Context.AutoCompactTokens != 0 {
 		fields = append(fields, event.CompactPolicy)
 	}
+	if o.Task.ID != "" {
+		fields = append(fields, "task/v1", o.Task.ID)
+	}
 	if o.CorrectTruncated {
 		fields = append(fields, event.CorrectionCode)
 	}

@@ -30,14 +30,21 @@ func (r *runtime) queuePaused(ctx context.Context, sid ports.SessionID, id ports
 
 func (h *handle) begin(ctx context.Context, id ports.CommandID, batch ...ports.SessionEvent) error {
 	h.failure = ""
-	batch = append(batch, event.New("turn/started", event.Data{Command: id}), event.New("inbox/spliced", event.Data{Command: id, Result: "claim"}))
+	start := event.Data{Command: id}
+	if h.s.TaskConfig != nil {
+		start.Deadline = h.r.now().Add(h.r.cfg.MaxTurnDuration).UnixNano()
+		if history := h.s.TaskHistory; len(history) > 0 && history[len(history)-1].Next == id {
+			start.Deadline = h.s.Task.Deadline.UnixNano()
+		}
+	}
+	batch = append(batch, event.New("turn/started", start), event.New("inbox/spliced", event.Data{Command: id, Result: "claim"}))
 	return h.write(ctx, false, batch...)
 }
 
 func (h *handle) activity(ctx context.Context) (context.Context, context.CancelFunc) {
 	h.elapsedBase = h.s.ActiveNS
 	h.activeAt = time.Now()
-	return context.WithTimeout(context.WithoutCancel(ctx), h.r.cfg.MaxTurnDuration-time.Duration(h.elapsedBase))
+	return context.WithTimeout(context.WithoutCancel(ctx), h.taskRemaining())
 }
 func (h *handle) elapsed() int64 {
 	if h.activeAt.IsZero() {

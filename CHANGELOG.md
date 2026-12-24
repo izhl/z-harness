@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added optional [coding task checks](docs/coding.md#required-reads-and-writes) and `api.Options.Task`. Checked sessions retain each turn receipt, record bounded feedback and recheck file evidence on replay. [New log events](docs/log-compatibility.md#task-checks) apply only to opted-in sessions.
+
 - Added optional [local context summaries](docs/context.md#local-summaries) through `ContextOptions.AutoCompactTokens` and `harness code --auto-compact`. A confirmed input window rejection can use one separately budgeted, smaller request. Existing sessions keep their original behavior.
 
 - Added [`harness code --repeat-reminder`](docs/coding.md#repeated-observations) and the optional `api.Options.RepeatReminder` result selector. Repeated read-only observations can trigger advice in the next scheduled request. Existing sessions keep the option off.

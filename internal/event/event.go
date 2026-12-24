@@ -15,6 +15,9 @@ const (
 )
 
 type Data struct {
+	Task            *TaskConfig           `json:"task,omitempty"`
+	Decision        *ports.TaskDecision   `json:"decision,omitempty"`
+	Deadline        int64                 `json:"deadline_ns,omitempty"`
 	Auto            *AutoPolicy           `json:"auto_policy,omitempty"`
 	TextKeep        int                   `json:"text_keep,omitempty"`
 	Review          *ports.BudgetReview   `json:"budget_review,omitempty"`
