@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"time"
 
 	"github.com/izhl/z-harness/api/ports"
 	"github.com/izhl/z-harness/internal/event"
@@ -122,11 +123,12 @@ func (h *handle) resumeApproval(ctx context.Context) error {
 	if err := h.write(ctx, false, batch...); err != nil {
 		return err
 	}
-	_, err := h.runAndWait(ctx, s.Turn, "approve", true)
+	// turn/resumed 已清除 Pending。只有本组沿用审批时记录的绝对期限。
+	_, err := h.runAndWait(ctx, s.Turn, a.Deadline, true)
 	return err
 }
 
-func (h *handle) executeCalls(ctx context.Context, decision string) error {
+func (h *handle) executeCalls(ctx context.Context, approvalDeadline time.Time) error {
 	s := h.s
 	group, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -137,7 +139,7 @@ func (h *handle) executeCalls(ctx context.Context, decision string) error {
 		if ok {
 			return existing.Content, nil
 		}
-		text, err := h.call(ctx, c, decision)
+		text, err := h.call(ctx, c, approvalDeadline)
 		if err != nil {
 			cancel()
 		}
@@ -163,31 +165,58 @@ func (h *handle) executeCalls(ctx context.Context, decision string) error {
 	return h.commit(ctx, batch...)
 }
 
-func (h *handle) call(ctx context.Context, c ports.ToolCall, decision string) (string, error) {
+// 等待同组其他调用提交也会消耗审批时间，取得写锁后再判断是否可以记录派发。
+func (h *handle) recordDispatch(ctx context.Context, dispatch ports.SessionEvent, allowed func() bool) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if !allowed() {
+		return false, nil
+	}
+	return true, h.write(context.WithoutCancel(ctx), false, dispatch)
+}
+
+func (h *handle) call(ctx context.Context, c ports.ToolCall, approvalDeadline time.Time) (string, error) {
 	s := h.s
 	m := ports.Message{Role: "tool", ToolCallID: c.ID, Content: "denied"}
 	outcome := event.Data{Message: &m}
 	spec, err := h.checkVisible(ctx, c)
-	switch {
-	case decision == "reject":
-		m.Content = "approval_rejected"
+	if err != nil {
 		outcome.Code = "TOOL_POLICY_BLOCKED"
-	case err != nil || spec.RequiresApproval && decision != "approve":
-		outcome.Code = "TOOL_POLICY_BLOCKED"
-	default:
+	} else {
 		if err := h.checkForkRead(ctx); err != nil {
 			return "", err
 		}
+		approved := !approvalDeadline.IsZero()
+		allowed := func() bool {
+			return !spec.RequiresApproval || approved && h.r.now().Before(approvalDeadline)
+		}
 		key := event.Digest([]any{s.TenantID, s.SessionID, s.Turn, s.Step, c, spec.Version, s.Binding})
 		dispatch := event.Data{Call: &c, Effect: spec.Class, Reference: key}
-		if err = h.commit(ctx, event.New("tool/dispatch-recorded", dispatch)); err != nil {
+		sent, err := h.recordDispatch(ctx, event.New("tool/dispatch-recorded", dispatch), allowed)
+		if err != nil {
 			return "", err
+		}
+		if !sent {
+			return "denied", h.commit(context.WithoutCancel(ctx), blocked(c.ID, "denied"))
 		}
 		outcome.Reference = key
 		if h.r.cfg.Context.Tools && c.Name == readName {
 			ctx = context.WithValue(ctx, contextKey{}, h)
 		}
-		m.Content, err = h.r.registry.ExecuteWithKey(ctx, s.TenantID, s.SessionID, c, decision == "approve", key, h.checkForkRead)
+		// 持久化、策略检查及来源复核均可能等待。已启动的调用仍按工具自身的超时处理。
+		guard := func(ctx context.Context) error {
+			if err := h.checkForkRead(ctx); err != nil {
+				return err
+			}
+			if !allowed() {
+				return ports.ErrDenied
+			}
+			return ctx.Err()
+		}
+		m.Content, err = h.r.registry.ExecuteWithKey(ctx, s.TenantID, s.SessionID, c, approved, key, guard)
 		if err != nil {
 			switch {
 			case errors.Is(err, ports.ErrDenied) || h.r.cfg.Context.Tools && c.Name == readName:

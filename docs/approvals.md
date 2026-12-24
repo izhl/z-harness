@@ -49,6 +49,8 @@ Only an approval group with undecided items in the target turn can be canceled. 
 
 The local runtime calculates an absolute deadline once from `ApprovalTTL`. Use `Clock` to supply a trusted clock and a one-shot timer. The timer callback can only wake the deadline check. The runtime reads the time again after acquiring write access. Reaching the exact deadline counts as a timeout. After a restart, the host should call `Resume` for known sessions to restore the timer for the original deadline. `Replay` alone starts no scheduling. If any items remain undecided, `Resume` returns `ErrApprovalRequired`.
 
+After all decisions are in, the kernel checks the original deadline for each call that requires approval, both before recording dispatch and immediately before starting the tool. A call that reaches the deadline at either check returns `denied` with `TOOL_POLICY_BLOCKED`. Calls already running keep their own timeouts. Calls that do not require approval remain eligible under their usual policy.
+
 If any pending item times out, the kernel closes the entire step in one batch. The batch records the remaining decisions, ordered results, terminal failure, and release of write access. This path resumes neither the model nor the tools. The `code` on each result event distinguishes three cases.
 
 | Call state | Result code |

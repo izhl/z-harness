@@ -383,6 +383,13 @@ test:TestAdapterTruncationReason/tool
 test:TestAdmissionAfterPreview
 test:TestAdmissionAfterPreview/abandoned
 test:TestAdmissionAfterPreview/committed
+test:TestApprovalDeadlineCancelWrite
+test:TestApprovalDeadlineDuringPolicy
+test:TestApprovalDeadlineParallel
+test:TestApprovalDeadlinePerCall
+test:TestApprovalDeadlinePerCall/after
+test:TestApprovalDeadlinePerCall/before
+test:TestApprovalDeadlinePerCall/exact
 test:TestApprovalDeadlineRace
 test:TestApprovalDeadlineRace/command
 test:TestApprovalDeadlineRace/race

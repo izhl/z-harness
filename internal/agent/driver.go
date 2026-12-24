@@ -9,7 +9,7 @@ import (
 )
 
 // run 是模型和工具的唯一调度入口。暂停后由下一位合法写者继续。
-func (h *handle) run(ctx context.Context, decision string) (err error) {
+func (h *handle) run(ctx context.Context, approvalDeadline time.Time) (err error) {
 	var resumed ports.AttemptID
 	var basis string
 	if h.s.Retry {
@@ -45,8 +45,8 @@ func (h *handle) run(ctx context.Context, decision string) (err error) {
 			err = errors.Join(err, closeErr)
 		}
 	}()
-	if decision != "" {
-		if err = h.executeCalls(ctx, decision); err != nil {
+	if !approvalDeadline.IsZero() {
+		if err = h.executeCalls(ctx, approvalDeadline); err != nil {
 			return err
 		}
 	}
@@ -84,7 +84,7 @@ func (h *handle) run(ctx context.Context, decision string) (err error) {
 		if err != nil || paused {
 			return err
 		}
-		if err = h.executeCalls(ctx, ""); err != nil {
+		if err = h.executeCalls(ctx, time.Time{}); err != nil {
 			return err
 		}
 	}
