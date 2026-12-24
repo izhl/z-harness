@@ -136,7 +136,7 @@ func (h *handle) localView(ctx context.Context, logical *ports.ModelRequest, wir
 }
 
 func (h *handle) windowExpired() bool {
-	return h.s.RecoveringWindow() && (!h.r.now().Before(h.s.AutoView().Deadline) || h.elapsed() >= int64(h.r.cfg.MaxTurnDuration))
+	return h.taskExpired() || h.s.RecoveringWindow() && (!h.r.now().Before(h.s.AutoView().Deadline) || h.elapsed() >= int64(h.r.cfg.MaxTurnDuration))
 }
 
 // Consume the right to recover in the same durable batch as the entire
@@ -144,7 +144,7 @@ func (h *handle) windowExpired() bool {
 func (h *handle) recoverWindow(ctx context.Context) error {
 	s, cfg := h.s, h.r.cfg
 	if _, nativeRoute := cfg.Model.(*native.Client); !nativeRoute || s.Auto == nil || !s.WindowEligible() ||
-		s.Step >= cfg.MaxSteps || s.Attempts >= cfg.MaxAttempts || !h.r.now().Before(s.AutoView().Deadline) {
+		s.TaskSteps() >= cfg.MaxSteps || (s.Task == nil && s.Attempts >= cfg.MaxAttempts) || (s.Task != nil && s.Task.WindowRecovered) || h.taskExpired() || !h.r.now().Before(s.AutoView().Deadline) {
 		return native.ErrContextLength
 	}
 	// Confirm the same request still encodes exactly as dispatched.

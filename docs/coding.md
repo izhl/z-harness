@@ -41,6 +41,50 @@ coding_session --action cancel --token 'cancel_token from the paused turn'
 - The group has a ten-minute deadline. A stale or invalid target cannot be approved. Reject it or cancel the turn. A change detected after approval also prevents the operation. Ask the model to read again in a fresh step.
 - Ctrl+C requests shutdown of active work. Completed changes remain in place. After an interrupt or lost response, inspect `pending` and use `coding_session --action resume` to recover, settle an expired group or finish a recorded handoff. Resume can run previously approved work. For a new turn, use `coding_session --action resume --prompt 'Read example.go again.'`.
 
+## Required reads and writes
+
+Use a fresh session to require evidence before accepting a deliverable. The option is off by default. It works with ordinary responses, `--stream` and `--live`. Run each command separately. Review the proposed change before deciding.
+
+```sh
+work=$(mktemp -d)
+state=$(mktemp -d)
+printf 'sample input\n' > "$work/input.txt"
+checked() {
+  ./harness code --workspace "$work" --dir "$state" --session copy \
+    --endpoint http://127.0.0.1:8080/v1/chat/completions --model local \
+    --require read:input.txt --require write:result.txt "$@"
+}
+checked --prompt 'Read input.txt and copy it into result.txt.'
+checked --action pending
+checked --action approve --token 'token from the current proposal'
+checked --action resume
+./harness replay --workspace "$work" --dir "$state" --session copy \
+  --require read:input.txt --require write:result.txt
+```
+
+Specify 1–16 distinct `read:PATH` or `write:PATH` items. Use the [workspace path rules](#tool-and-concurrency-limits) and avoid colons and surrounding whitespace. Each path must have an existing parent. A file may be absent when starting. Paths are sent to the model as JSON in the system prompt. Order assigns item numbers. Repeat the same items in the same order for every action and replay. Keep the model, streaming mode, policy, budget and other session settings on writable commands. Tracing can change. Plain runs and the separate `--go-test` workflow do not accept these conditions.
+
+Read `completion.status` alongside the original runtime `status`. A natural answer can close a turn with `status: completed` while the task is blocked. Check `completion.reason`, `completion.missing` and `task_history` for the current assessment and the recorded decisions at earlier stops. Full replay includes each original command receipt.
+
+| Delivery status | Meaning |
+| --- | --- |
+| `completed` | A recorded completion matches the latest workspace evidence. |
+| `continue` | Feedback was recorded for the same task. The normal dispatch checks still apply. |
+| `paused` | Review the outstanding approval before work continues. |
+| `blocked` | Evidence is missing or unreliable, or a policy, deadline or resource limit prevented progress. |
+
+A running command exits 1 on an incomplete stop or error. It can exit 0 at a valid approval wait. Successful `pending`, `replay`, `cancel` and final `verify` commands report their own success. A manual verification can resolve an unknown write without establishing a successful tool result. A rejection prevents further requests for the task. Cancel any remaining pending group or settle the other decisions. A canceled or rejected result can be recorded without tool dispatch.
+
+### Evidence and limits
+
+- Only complete, ordered tool groups from this user task count. A read must return the actual contents and revision. An approved whole-file write or unique edit must create or change the file. Its receipt contains the new revision, content SHA-256 and change indicator. Read an existing target in this task before changing it. A change invalidates a previous read, so require a fresh read of the final version when both operations name one file.
+- The CLI compares the latest observations to current bytes and file identities, including inputs. A changed input, stale target or unavailable file can block progress. After an external change, replay can show a historical completion alongside `input_changed`. This check cannot prove that the model used the data correctly, detect every temporary change or guarantee future contents. Keep concurrent writers out.
+- Missing items can trigger at most two follow-ups. Each names only outstanding numbers and operation kinds with fixed instructions. Earlier conversation and tool history remain in the normal request. A follow-up must resolve at least one previously missing item to earn another. No follow-up starts with fewer than two steps left. Steering stays in the current task. A queued user follow-up takes precedence and starts a new evidence boundary.
+- Each task has 25 steps, one attempt per step and a 30-minute absolute deadline including approvals and process gaps. Each approval also has its own ten-minute limit. Truncation correction and a smaller request after a confirmed context rejection can each consume one extra step per task when enabled. All requests share the session ledger. Check `task.steps`, `task.feedback`, `task.attempts`, `task.tool_dispatches` and `task.tool_results`. A reservation or dispatch record alone cannot establish network delivery or execution. Estimated tokens are separate from measured input and output.
+- Replay needs no model configuration or credentials. It rechecks local files without running tools or hooks. Add `--after SEQ` with the last delivered cursor to receive only later progress and the current assessment. Keep the original workspace and formatter available. See [compatibility and recovery](log-compatibility.md#task-checks).
+
+Run `go test -count=1 -v -run '^TestTask' ./cmd/harness ./internal/agent` for synthetic JSON and SSE examples, approval handoffs, interruption points and negative cases.
+
 ## Loop hooks
 
 Add `--hook-trace` to any `code` invocation for best-effort JSON lines on stderr. Look for the `hook` field among live progress and repeat notices. The regular report stays on stdout. This works with ordinary JSON responses, `--stream` and `--live`. Tracing can change between processes. A read-only `pending` or `replay` produces no hooks.

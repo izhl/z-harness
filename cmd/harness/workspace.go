@@ -30,6 +30,8 @@ const (
 )
 
 type workspace struct {
+	requirements       []string
+	readOnly           bool
 	root               *os.Root
 	lock               *os.File
 	formatter, profile string
@@ -131,15 +133,25 @@ type arguments struct {
 	Content  string `json:"content"`
 }
 
+func validatePath(path string) error {
+	if len(path) > 512 || !fs.ValidPath(path) || strings.ContainsAny(path, `\`) || strings.IndexFunc(path, unicode.IsControl) >= 0 {
+		return ports.ErrInvalidArguments
+	}
+	for _, part := range strings.Split(path, "/") {
+		if strings.HasPrefix(part, ".") {
+			return ports.ErrDenied
+		}
+	}
+	return nil
+}
+
 func parseArgs(name string, raw json.RawMessage) (arguments, error) {
 	var a arguments
-	if json.Unmarshal(raw, &a) != nil || len(a.Path) > 512 || !fs.ValidPath(a.Path) || strings.ContainsAny(a.Path, `\`) || strings.IndexFunc(a.Path, unicode.IsControl) >= 0 {
+	if json.Unmarshal(raw, &a) != nil {
 		return a, ports.ErrInvalidArguments
 	}
-	for _, part := range strings.Split(a.Path, "/") {
-		if strings.HasPrefix(part, ".") {
-			return a, ports.ErrDenied
-		}
+	if err := validatePath(a.Path); err != nil {
+		return a, err
 	}
 	if len(a.Old) > fileLimit || len(a.New) > fileLimit || len(a.Content) > fileLimit || strings.ContainsRune(a.New+a.Content, 0) ||
 		(name == "edit" && a.Old == "") || (name == "check" && !strings.HasSuffix(a.Path, ".go")) ||
@@ -258,6 +270,15 @@ func (w *workspace) execute(ctx context.Context, name string, raw json.RawMessag
 	}
 	if err = writeSource(f, after); err != nil {
 		return "", err
+	}
+	if len(w.requirements) > 0 {
+		info, err := f.Stat()
+		if err != nil {
+			return "", err
+		}
+		receipt := writeReceipt{Revision: w.snapshot(a.Path, info, after).Revision, SHA256: contentDigest(after), Changed: s.Revision == "missing" || after != s.Content}
+		data, err := json.Marshal(receipt)
+		return string(data), err
 	}
 	return "written; read again for a fresh revision", nil
 }

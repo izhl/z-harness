@@ -56,12 +56,12 @@ func (h *handle) freeze(ctx context.Context) error {
 		}
 	}
 	batch = append(batch, event.New("step/started", event.Data{Step: s.Step + 1}))
-	if s.Step > 0 {
+	if s.TaskSteps() > 0 {
 		cost := "unknown"
 		if cfg.Price.Currency != "" {
 			cost = fmt.Sprintf("%d micro-%s", s.CostMicros, cfg.Price.Currency)
 		}
-		logical.Feedback = &ports.Feedback{Used: s.ChargedTokens, RemainingSteps: cfg.MaxSteps - s.Step, ElapsedMS: h.elapsed() / 1e6, Cache: "unknown", Cost: cost}
+		logical.Feedback = &ports.Feedback{Used: s.ChargedTokens, RemainingSteps: cfg.MaxSteps - s.TaskSteps(), ElapsedMS: h.elapsed() / 1e6, Cache: "unknown", Cost: cost}
 		logical.Feedback.CorrectTruncated = s.Correction != nil && s.Correction.DiscardedStep == s.Step
 		if cfg.RepeatReminder != nil && s.Claim == nil {
 			logical.Feedback.Repeat = s.PendingRepeat()
@@ -188,7 +188,10 @@ var errResponseLimit = fmt.Errorf("response_too_large: %w", ports.ErrModelTooLar
 
 func classify(err error) string {
 	var httpErr *ports.ModelHTTPError
+	var failure taskFailure
 	switch {
+	case errors.As(err, &failure):
+		return string(failure)
 	case errors.Is(err, context.Canceled):
 		return "canceled"
 	case errors.Is(err, ports.ErrLimit), errors.Is(err, context.DeadlineExceeded):
@@ -362,7 +365,7 @@ func (h *handle) send(ctx context.Context) error {
 		// Only the native decoder can attest both the terminal boundary
 		// and an unfinished batch. A broken stream shares the public error.
 		if nativeClient && validStart && errors.Is(err, ports.ErrToolArgsTruncated) && answer.FinishReason == "length" &&
-			h.r.cfg.CorrectTruncated && !s.RecoveringWindow() && s.Correction == nil && len(s.Logical.Tools) != 0 && s.Charge(h.usage).Variance == nil {
+			h.r.cfg.CorrectTruncated && (s.Task == nil || !s.Task.CorrectionUsed) && !s.RecoveringWindow() && s.Correction == nil && len(s.Logical.Tools) != 0 && s.Charge(h.usage).Variance == nil {
 			return h.discardTruncated(ctx)
 		}
 		return err
@@ -453,6 +456,10 @@ func frame(id ports.AttemptID, text string) ports.SessionEvent {
 }
 
 func (h *handle) success(ctx context.Context, a ports.ModelResponse, parts []string) error {
+	var assessment ports.TaskAssessment
+	if len(a.ToolCalls) == 0 && h.s.Task != nil {
+		assessment = h.assess(ctx)
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -474,6 +481,7 @@ func (h *handle) success(ctx context.Context, a ports.ModelResponse, parts []str
 		batch = append(batch, event.New("step/ended", event.Data{Step: s.Step}))
 		if h.steering() == "" {
 			batch = append(batch, event.New("turn/ended", event.Data{Status: ports.Completed}), executed(s.Turn, ports.Completed, m.Content))
+			batch = h.checkStop(batch, assessment)
 		}
 	}
 	return h.write(context.WithoutCancel(ctx), false, batch...)

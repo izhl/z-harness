@@ -13,6 +13,16 @@ go test -count=1 -race ./api/ports ./internal/sessionlog/jsonl ./examples/replay
 
 The [example](../examples/replay/main.go) creates a session in a temporary directory. The sample model requests a color lookup. After checking tool registration, authorization, and arguments, the runtime invokes a read-only tool once. The model then answers using the result. Two fresh runtimes, each configured without a model or tools, call `Replay` once apiece. The program verifies that the projections match exactly, the runtime sent two model requests, and the tool ran once. On success, the JSON output has `status` set to `completed`, `receipts.lookup.output` set to “样本 A 是蓝色。” (“Sample A is blue.”), and `charged_tokens` set to 30. The example removes the temporary data and keys on exit.
 
+## Task checks
+
+A zero `api.Options.Task` preserves the old binding, log format and output. Use keyed struct literals for `api.Options` and `ports.ReplayView`. Existing sessions keep checks disabled. Start a new session with a versioned `ports.TaskPolicy.ID` and a trusted, read-only `Check` function. The host owns the contract and must change the ID if checks change. The CLI derives it from the ordered requirements and workspace binding. A replay-only host needs the same ID and can omit the function. See the [standalone consumer](../examples/embed/task_test.go) and [CLI instructions](coding.md#required-reads-and-writes).
+
+Checked sessions add two mandatory format 1 events. `task/configured` follows `session/created` in the initial batch. It binds the contract ID, step limit and duration. Each `turn/started` carries an absolute deadline in nanoseconds since the Unix epoch. Automatic follow-ups inherit that deadline and the task counters. The projection rebuilds attempts, reservations and usage from the existing ledger events.
+
+At a natural turn end, `task/checked` follows the original command receipt in the same batch. It binds the pre-stop history and accounting to a decision. A continuation also accepts exactly one matching follow-up command there. A missing verdict, mismatched receipt or altered follow-up fails replay. A saved intent can resume before dispatch. An uncertain dispatched request is never automatically retried. [Breakpoint tests](../internal/agent/task_test.go) cover valid and invalid histories. Replay reconstructs the saved facts without invoking the host checker. The CLI separately compares current files to the original history.
+
+Task checks require one attempt per step and cannot be combined with input rewriting or forking. A host receives the original turn receipt from `Inject` and reads `ReplayView.Task` and `TaskHistory` for delivery. An older binary will stop on the new mandatory events. To roll back, keep a compatible reader and writer for checked sessions, or restore a complete pre-upgrade backup and start a fresh session. Never strip events or edit bindings.
+
 ## Loop hooks
 
 Format 1 events, model requests, progress and cursor rules are unchanged. Use keyed literals for `api.Options`, which gains `Hooks`. Existing runtime, adapter and tool interfaces are unchanged. An empty list or observers alone preserve the previous session binding. Tracing can start or stop at any restart.

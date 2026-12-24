@@ -36,7 +36,7 @@ func (r *runtime) fork(ctx context.Context, c ports.ControlCommand, subject, dig
 	if parent.Subject != r.cfg.Subject {
 		return zero, ports.ErrDenied
 	}
-	if !r.compatible(parent) {
+	if parent.TaskConfig != nil || !r.compatible(parent) {
 		return zero, ports.ErrBinding
 	}
 	if err = r.checkReadAccesses(ctx, r.readAccesses(parent, true)); err != nil {

@@ -97,10 +97,13 @@ func (h *handle) injectLocked(ctx context.Context, id ports.CommandID, entry por
 		}
 		return h.s.Receipts[id], nil
 	}
+	if h.s.Task != nil && len(h.s.Inbox) > 0 {
+		return zero, ports.ErrBusy
+	}
 	if err := h.begin(ctx, id, queued); err != nil {
 		return zero, err
 	}
-	return h.runAndWait(ctx, id, time.Time{}, false)
+	return h.runAndWait(ctx, id, time.Time{}, h.s.Task != nil)
 }
 
 // 一旦持久接收，调用方的等待期限与执行生命周期分离。显式 Cancel 才撤销本轮。

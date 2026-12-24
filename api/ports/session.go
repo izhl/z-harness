@@ -195,6 +195,8 @@ type ToolCorrection struct {
 }
 
 type ReplayView struct {
+	Task              *TaskProgress                `json:"task,omitempty"`
+	TaskHistory       []TaskDecision               `json:"task_history,omitempty"`
 	Correction        *ToolCorrection              `json:"correction,omitempty"`
 	Fork              *ForkOrigin                  `json:"fork,omitempty"`
 	Context           ContextView                  `json:"context,omitzero"`

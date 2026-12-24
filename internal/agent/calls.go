@@ -50,6 +50,9 @@ func (h *handle) planCalls(ctx context.Context) (bool, error) {
 	}
 	// 每项单独决议。首条请求仅保存一份全组调用，后续请求共用引用和期限。
 	ref, deadline := rand.Text(), h.r.now().Add(h.r.cfg.ApprovalTTL)
+	if s := h.s.Task; s != nil && s.Deadline.Before(deadline) {
+		deadline = s.Deadline
+	}
 	for i, item := range items {
 		a := &ports.Approval{Reference: ref, Deadline: deadline, Items: []ports.ApprovalItem{item}}
 		if i == 0 {
@@ -95,9 +98,13 @@ func (h *handle) resumeApproval(ctx context.Context) error {
 		return err
 	}
 	h.r.unwatch(a.Reference)
+	blockedTask := s.Task != nil && (h.taskExpired() || h.assess(ctx).Blocked != "")
 	items := make(map[string]ports.ApprovalItem, len(a.Items))
 	for _, item := range a.Items {
 		items[item.CallID] = item
+		if s.Task != nil && item.Decision == "rejected" {
+			blockedTask = true
+		}
 	}
 	var batch []ports.SessionEvent
 	for _, c := range s.Calls {
@@ -110,7 +117,7 @@ func (h *handle) resumeApproval(ctx context.Context) error {
 			continue
 		}
 		spec, err := h.checkVisible(ctx, c)
-		if err != nil || spec.RequiresApproval != required || required && (item.Decision != "approved" ||
+		if blockedTask || err != nil || spec.RequiresApproval != required || required && (item.Decision != "approved" ||
 			item.ArgumentsHash != event.Digest(c.Arguments) || !h.r.now().Before(a.Deadline)) {
 			batch = append(batch, event.New("policy/decision-recorded", event.Data{Call: &c, Result: "denied"}), blocked(c.ID, "denied"))
 		}

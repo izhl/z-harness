@@ -79,6 +79,9 @@ type proposal struct {
 }
 
 type codeReport struct {
+	Completion        *completion            `json:"completion,omitempty"`
+	Task              *ports.TaskProgress    `json:"task,omitempty"`
+	TaskHistory       []ports.TaskDecision   `json:"task_history,omitempty"`
 	Compact           *ports.CompactEvidence `json:"compact,omitempty"`
 	Repair            string                 `json:"repair,omitempty"`
 	Steps             int                    `json:"steps,omitempty"`
@@ -110,6 +113,10 @@ func (w *workspace) report(view ports.ReplayView) codeReport {
 	}
 	for _, ref := range view.Unverified {
 		r.Unverified = append(r.Unverified, view.Verifications[ref])
+	}
+	if len(w.requirements) > 0 {
+		r.Completion = w.completion(view)
+		r.Task, r.TaskHistory = view.Task, view.TaskHistory
 	}
 	var progress repairState
 	if w.repair != nil {
@@ -146,6 +153,9 @@ func (w *workspace) report(view ports.ReplayView) codeReport {
 			w.repairPreview(c, &p, progress)
 		} else if err := w.preview(c, &p); err != nil {
 			p.Blocked = "stale or invalid target; reject or cancel"
+		}
+		if r.Completion != nil && r.Completion.Status == "blocked" && p.Blocked == "" {
+			p.Blocked = r.Completion.Reason
 		}
 		if !time.Now().Before(a.Deadline) {
 			p.Blocked = "expired; resume to settle"
@@ -227,7 +237,7 @@ func (o codeOptions) valid(prompt string) bool {
 		return prompt != "" && o.token == ""
 	case "resume":
 		return o.token == ""
-	case "pending":
+	case "pending", "replay":
 		return prompt == "" && o.token == ""
 	case "approve", "reject", "cancel", "verify":
 		return prompt == "" && o.token != ""
@@ -252,6 +262,11 @@ func (o codeOptions) run(ctx context.Context, cfg api.Options, id ports.SessionI
 	}
 	defer w.close()
 	w.configure(&cfg, id)
+	if len(o.requirements) > 0 {
+		if err := w.enableChecks(&cfg, o); err != nil {
+			return err
+		}
+	}
 	if o.goTest {
 		if o.action == "resume" && prompt != "" {
 			return ports.ErrInvalidCommand
@@ -279,6 +294,9 @@ func (o codeOptions) run(ctx context.Context, cfg api.Options, id ports.SessionI
 		return err
 	}
 	defer func() { err = errors.Join(err, rt.Close(context.Background())) }()
+	if o.action == "replay" {
+		return w.replay(ctx, rt, id, o.after, out)
+	}
 	if w.repair != nil {
 		w.repair.history = func(ctx context.Context) (ports.ReplayView, error) { return rt.Replay(ctx, cfg.TenantID, id) }
 	}
@@ -359,6 +377,10 @@ func (o codeOptions) run(ctx context.Context, cfg api.Options, id ports.SessionI
 	if err == nil && prompt != "" {
 		_, err = h.Inject(ctx, ports.CommandID(rand.Text()), ports.InboxEntry{Text: prompt})
 	}
+	if h != nil && len(w.requirements) > 0 {
+		// Include the lease release in the final replay cursor.
+		err = errors.Join(err, h.Dispose(context.Background()))
+	}
 	return o.finish(ctx, rt, w, id, out, err)
 }
 
@@ -381,10 +403,24 @@ func (o codeOptions) finish(ctx context.Context, rt api.Runtime, w *workspace, i
 	if err == nil && view.Status == ports.NeedsVerification {
 		err = ports.ErrUnverified
 	}
+	if report.Completion != nil && report.Completion.Status != "completed" && report.Completion.Status != "paused" && o.action != "cancel" && o.action != "verify" && err == nil {
+		err = errors.New("task incomplete: " + report.Completion.Reason)
+	}
 	if o.after != nil && o.live == nil {
+		if report.Completion != nil {
+			return errors.Join(err, w.replay(ctx, rt, id, o.after, out))
+		}
 		return errors.Join(err, writeProgress(ctx, rt, id, *o.after, out))
 	}
 	if o.live != nil {
+		// A turn ID doubles as the cancellation token for a paused input.
+		if report.Task != nil {
+			report.Task.ID, report.Task.Turn = "", ""
+			for i := range report.TaskHistory {
+				d := &report.TaskHistory[i]
+				d.Task, d.Turn, d.Next = "", "", ""
+			}
+		}
 		report.Messages = nil
 		report.Proposals = nil
 		report.Cancel = ""

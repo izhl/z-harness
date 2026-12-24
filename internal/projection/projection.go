@@ -31,6 +31,7 @@ func (p *TakeoverProof) Confirms(old *TakeoverProof, epoch ports.LeaseEpoch, pay
 }
 
 type State struct {
+	TaskConfig   *event.TaskConfig
 	Auto         *event.AutoPolicy
 	ToolVersions map[string]string
 	repeat       repeatRun
@@ -283,7 +284,12 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog, hook *ports.H
 	if progress != nil && seq > progress.after {
 		progress.record(s, seq, e.Type, d)
 	}
+	if err := s.taskEvent(e.Type, d); err != nil {
+		return err
+	}
 	switch e.Type {
+	case "task/configured", "task/checked":
+		// Applied by taskEvent alongside the corresponding turn facts.
 	case "session/created":
 		if s.LastSeq != 0 || d.Subject == "" || d.Binding == "" || d.TextKeep < 0 || d.TextKeep > 1024 {
 			return ports.ErrCorrupt
@@ -338,7 +344,10 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog, hook *ports.H
 		s.Correction = nil
 		s.history.turnStart, s.history.material, s.history.answered = len(s.Messages), false, false
 		s.inputAccepted, s.inputClaimed, s.Continue = false, false, false
-		s.ActiveNS, s.TurnTokens, s.Canceled = 0, 0, false
+		if s.Task == nil || s.Task.ID == d.Command {
+			s.ActiveNS, s.TurnTokens = 0, 0
+		}
+		s.Canceled = false
 	case "inbox/spliced":
 		if d.Result != "" {
 			if err := s.splice(d, seq); err != nil {

@@ -81,6 +81,9 @@ func (s *State) checkGroup(batch ports.CommittedBatch) error {
 
 func (s *State) validateGroup(batch ports.CommittedBatch, writing bool) error {
 	invalid := errors.Join(ports.ErrManualRepair, ports.ErrCorrupt)
+	if s.TaskConfig != nil && !s.validTaskBatch(batch.Events) {
+		return invalid
+	}
 	var accepted, envelope, frame, anchor, terminal, success, blocked, failed, policy, dispatched, began bool
 	var refusal, retry, closing, correction, recovery bool
 	var attempt ports.AttemptID

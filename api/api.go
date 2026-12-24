@@ -26,6 +26,7 @@ type AgentHandle interface {
 // Options 由受信宿主提供，一个运行时绑定一个租户和主体。
 // 自定义 Log、Model 及工具的生命周期由宿主负责。回调须可并发且响应取消。
 type Options struct {
+	Task                         ports.TaskPolicy // Optional task checks. A zero value preserves ordinary turns.
 	ControlSubject               func(context.Context, ports.ControlCommand) (string, error)
 	FilterInput                  func(context.Context, string) (string, error)
 	FilterFrame                  func(context.Context, string) (string, error)

@@ -33,6 +33,9 @@ func (h *handle) run(ctx context.Context, approvalDeadline time.Time) (err error
 			status, err = ports.Canceled, context.Canceled
 		} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			err = ports.ErrLimit
+			if h.s.Task != nil && h.s.Attempt == "" && h.declined == nil {
+				err = errors.Join(err, taskFailure("deadline"))
+			}
 		}
 		h.failure = classify(err)
 		h.noteRetryStop(basis)
@@ -59,7 +62,18 @@ func (h *handle) run(ctx context.Context, approvalDeadline time.Time) (err error
 			return err
 		}
 		if !h.s.Retry {
-			if h.s.Step >= h.r.cfg.MaxSteps {
+			if h.s.Task != nil && h.s.Task.Steps > 0 {
+				if h.taskExpired() {
+					return taskFailure("deadline")
+				}
+				if a := h.assess(ctx); a.Blocked != "" {
+					return taskFailure(a.Blocked)
+				}
+			}
+			if h.s.TaskSteps() >= h.r.cfg.MaxSteps {
+				if h.s.Task != nil {
+					return errors.Join(ports.ErrLimit, taskFailure("step_limit"))
+				}
 				return ports.ErrLimit
 			}
 			if err = h.claim(ctx); err != nil {
