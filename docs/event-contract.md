@@ -4,6 +4,28 @@
 
 Each event is located by tenant, session, and increasing sequence number. Storage validates the first and last sequence numbers of each batch, event digests, ordering, and a single write epoch across the batch. External stores should check compatibility against the [format contract](../api/ports/batch.go) and [fixed fixture](../examples/replay/testdata/v1.json). The runtime publishes a projection only after reading a complete batch. Replay requires no tool implementations, credential resolver, or current route.
 
+## Loop hooks
+
+[`api.Options.Hooks`](../api/api.go) accepts [`ports.LoopHook`](../api/ports/hooks.go) values in registration order. `Observe` receives live value snapshots. `Decide` runs only at the two `before` boundaries. The chains are independent and may overlap. Each boundary uses the following sequence anchors.
+
+| Hook | Durable anchor and meaning |
+| --- | --- |
+| `turn.start`, `turn.end` | `turn/started`, `turn/ended`. A follow-up starts another turn. Steering and approval continuation keep the original `turn_seq`. |
+| `step.start`, `step.end` | Step events include replacement steps for correction and context recovery. Local preparation and stream chunks add none. |
+| `attempt.start`, `attempt.end` | Each reserved attempt has its own start and settlement. A retry increments `attempt` within the step. Token and estimate counts are cumulative for the session. |
+| `model.before`, `model.return`, `model.blocked` | `request/dispatched` records intent. The gate runs before entering a custom send or immediately before native transport after credential resolution. Return means the send returned, including an error. A veto emits blocked and never calls transport. |
+| `approval.wait`, `approval.decision`, `approval.resume` | Pause, individual resolution and continuation events. Partial approval cannot resume a group. Repeated decisions with no effect produce no hook. |
+| `tool.before`, `tool.return`, `tool.blocked` | A dispatch uses `tool/dispatch-recorded`. The return occurs just after the registered function returns, before output filtering. A panic has no return. A rejection without intent uses the outcome event. |
+| `result.commit` | Each `tool/result-committed` in declaration order, including denied or recovered results. `call_seq` identifies the declaration even when the model reuses IDs. |
+
+`seq` identifies the anchor. Before, return and a dispatch veto share the same `intent_seq`. Parallel returns may arrive out of sequence. Use the session digest and anchors for correlation. Only durable events advance cursors. The new callbacks receive no caller context values, raw IDs, messages, arguments, results, credentials or error text. Registered tool names and session digests can still identify activity. Protect traces accordingly.
+
+An explicit `HookAllow` from every decision lets normal checks continue. Denial, error, panic, invalid value, cancellation, timeout or an already active chain prevents dispatch. The runtime allows one decision chain at a time, including across sessions and parallel tools. A competing or recursive check fails closed. Each chain has one second or the remaining operation deadline, whichever is shorter. Tool policy, origin access, cancellation and the original approval deadline still apply. Use separate runtimes when independent sessions must avoid contention.
+
+Each runtime with observers owns a nonblocking queue of 256 events and one worker. A full queue drops new observations. Each observer receives a one-second context. Observer errors and panics leave execution unchanged. Shutdown allows one second total to drain observations. Treat callbacks as trusted host code, honor cancellation, synchronize shared state and avoid scheduling more work from a callback. Go cannot forcibly stop a callback. An uncooperative observer can stall delivery and outlive shutdown. An uncooperative decision keeps its slot until it exits. The runtime starts no replacement for either.
+
+A model veto after intent sends zero HTTP requests. With no terminal usage the ledger still estimates the reservation. Missing credentials before intent release it. A tool veto uses the existing policy denial outcome. A lost outcome after write intent still requires verification. Recovery emits only newly committed boundaries and actual new calls. Replay and progress reads emit none. A trace can be incomplete across a crash. It provides no exactly-once guarantee for external effects.
+
 ## Supported transitions
 
 | Starting point | Valid events and prerequisites | Resulting projection |

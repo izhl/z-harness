@@ -267,7 +267,7 @@ func TestCompactRecoveryCLI(t *testing.T) {
 				io.WriteString(w, stop)
 			})
 			writeFixture(t, s.work, "a.go", strings.Repeat("ordinary local\n", 220)+"Pending: hinge-X\n")
-			s.flags = append(s.flags, "--auto-compact", "--repeat-reminder", "--correct-truncated")
+			s.flags = append(s.flags, "--auto-compact", "--repeat-reminder", "--correct-truncated", "--hook-trace")
 			if mode == "budget" {
 				s.flags = append(s.flags, "--token-budget", "37500", "--byte-upper-bound")
 			}
@@ -279,6 +279,9 @@ func TestCompactRecoveryCLI(t *testing.T) {
 			want := reads + 1
 			if success || mode == "twice" || mode == "after_recovery" || mode == "correction" {
 				want++
+			}
+			if strings.Count(diag, `"hook":"model.before"`) != want || strings.Count(diag, `"hook":"model.return"`) != want || strings.Count(diag, `"hook":"tool.return"`) != reads {
+				t.Fatal("recovery counted preparations, discarded calls or deltas")
 			}
 			if int(s.requests.Load()) != want {
 				t.Fatalf("got %d requests, want %d", s.requests.Load(), want)

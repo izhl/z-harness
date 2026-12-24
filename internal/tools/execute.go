@@ -10,11 +10,18 @@ import (
 
 // Execute 再次检查权限和审批。同步等待函数退出，避免超时后仍有后台副作用。
 func (r *Registry) Execute(ctx context.Context, tenant ports.TenantID, session ports.SessionID, call ports.ToolCall, approved bool) (content string, err error) {
-	return r.ExecuteWithKey(ctx, tenant, session, call, approved, "", nil)
+	return r.ExecuteWithKey(ctx, tenant, session, call, approved, "", nil, nil)
+}
+
+// Invocation distinguishes failure before entry, panic during execution
+// and actual return, including a return rejected by the output filter.
+type Invocation struct {
+	Entered  bool
+	OnReturn func()
 }
 
 // ExecuteWithKey 只接受 Driver 已持久记录的派发键。
-func (r *Registry) ExecuteWithKey(ctx context.Context, tenant ports.TenantID, session ports.SessionID, call ports.ToolCall, approved bool, key string, guard func(context.Context) error) (content string, err error) {
+func (r *Registry) ExecuteWithKey(ctx context.Context, tenant ports.TenantID, session ports.SessionID, call ports.ToolCall, approved bool, key string, guard func(context.Context) error, invocation *Invocation) (content string, err error) {
 	e, ok := r.byName[call.Name]
 	if !ok {
 		return "", ports.ErrUnknownTool
@@ -45,13 +52,22 @@ func (r *Registry) ExecuteWithKey(ctx context.Context, tenant ports.TenantID, se
 	if guard != nil && guard(ctx) != nil {
 		return "", ports.ErrDenied
 	}
-	if s.Idempotency != ports.Manual {
-		if key == "" {
+	if s.Idempotency != ports.Manual && key == "" {
+		return "", ports.ErrDenied
+	}
+	if invocation != nil {
+		if ctx.Err() != nil {
 			return "", ports.ErrDenied
 		}
+		invocation.Entered = true
+	}
+	if s.Idempotency != ports.Manual {
 		content, err = s.ExecuteWithKey(ctx, key, bytes.Clone(call.Arguments))
 	} else {
 		content, err = s.Execute(ctx, bytes.Clone(call.Arguments))
+	}
+	if invocation != nil && invocation.OnReturn != nil {
+		invocation.OnReturn()
 	}
 	if err := checkOutput(ctx, content, err); err != nil {
 		return "", err

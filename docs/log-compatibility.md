@@ -13,6 +13,14 @@ go test -count=1 -race ./api/ports ./internal/sessionlog/jsonl ./examples/replay
 
 The [example](../examples/replay/main.go) creates a session in a temporary directory. The sample model requests a color lookup. After checking tool registration, authorization, and arguments, the runtime invokes a read-only tool once. The model then answers using the result. Two fresh runtimes, each configured without a model or tools, call `Replay` once apiece. The program verifies that the projections match exactly, the runtime sent two model requests, and the tool ran once. On success, the JSON output has `status` set to `completed`, `receipts.lookup.output` set to “样本 A 是蓝色。” (“Sample A is blue.”), and `charged_tokens` set to 30. The example removes the temporary data and keys on exit.
 
+## Loop hooks
+
+Format 1 events, model requests, progress and cursor rules are unchanged. Use keyed literals for `api.Options`, which gains `Hooks`. Existing runtime, adapter and tool interfaces are unchanged. An empty list or observers alone preserve the previous session binding. Tracing can start or stop at any restart.
+
+The ordered decision IDs and `loop-hooks/v1` enter the configuration digest. Use a distinct, nonblank `PolicyID` of at most 128 UTF-8 bytes for each decision. The host must change that ID when policy semantics change. The runtime cannot verify arbitrary function bodies. Adding, omitting, reordering or changing decision IDs on a writable session fails with `ports.ErrBinding`. Keep older sessions free of decisions. Use a new session to adopt a different policy. Replay needs no hooks or model credentials and retains the existing access checks.
+
+To roll back, keep a compatible writer for policy-bound sessions or restore a consistent pre-upgrade backup for the old binary. Never edit configuration digests in storage. See the [handoff checks](../test/hooks_test.go) and [event semantics](event-contract.md#loop-hooks).
+
 <a id="local-summaries"></a>
 ## Local summaries
 

@@ -77,6 +77,8 @@ printf '%s' '介绍一下这本书' | ./harness run --session book1 \
 
 远程端点使用 HTTPS。请确认模型可接收这段历史及工具结果。CLI 默认把状态放在当前目录的 `.z-harness/`，可用 `--dir` 指定私有目录。数据与密钥分开存储，正式使用时应分开保护和备份。密钥遗失无法回放。
 
+[`harness code --hook-trace`](docs/coding.md#loop-hooks) 在标准错误输出生命周期记录，可随时开关。新会话启用 `--hook-read-only` 后，即使审批通过也会拦截写入、编辑和 Go 测试。审批和恢复须沿用此限制。Go 应用可通过 `api.Options.Hooks` [组合受信回调](examples/embed/hooks_test.go)。详见[事件与结算语义](docs/zh_CN/event-contract.md#loop-hooks)。
+
 [`harness code --correct-truncated`](docs/coding.md#incomplete-tool-calls) 允许模型在输出达限、工具参数未完成时每轮重新生成一次。默认关闭。整批丢弃，下一步单独计量，替代提案仍需逐项审批。审批和恢复沿用相同开关。支持普通响应、`--stream`、`--live` 和 macOS 的 `--go-test`。普通 `run`、`resume` 不注册工作区工具。只读 `replay` 无需开关。
 
 长会话可选 [`harness code --auto-compact`](docs/zh_CN/context.md#local-summaries)。程序在本地从较早的历史中摘取原句，`--context-tokens` 默认目标为 32,768，含输出预留。明确超窗时可能多用一步和一次请求。默认关闭，审批和恢复时须沿用原配置。

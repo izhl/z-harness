@@ -46,8 +46,10 @@ type Options struct {
 	ResolveCredential      ports.Resolver
 	CredentialRef          string
 	Observer               ports.Observer
-	Sandbox                ports.Provider
-	Isolated               []ports.IsolatedTool
+	// Hooks are copied at construction. Only ordered decision IDs bind a session.
+	Hooks    []ports.LoopHook
+	Sandbox  ports.Provider
+	Isolated []ports.IsolatedTool
 	// Discover 只能从已注册定义中缩小当前步的可见集合。
 	Discover func(context.Context, ports.TenantID, ports.SessionID, int, []ports.ToolDefinition) ([]string, error)
 	// RepeatReminder selects complete, comparable read-only results. A nil

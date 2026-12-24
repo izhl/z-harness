@@ -25,6 +25,7 @@ const ttl = 30 * time.Second
 const defaultTokenBudget = 1 << 20
 
 type runtime struct {
+	hooks loopHooks
 	// 显式额度必须可证明，默认兼容阈值仅是本地资源保护。
 	hardBudget        bool
 	versions          map[string]string
@@ -108,6 +109,9 @@ func New(o api.Options) (api.Runtime, error) {
 		return nil, err
 	}
 	r := &runtime{hardBudget: hardBudget, registry: registry, handles: make(map[*handle]bool), closing: make(chan struct{}), closed: make(chan struct{})}
+	if err := r.hooks.configure(o.Hooks); err != nil {
+		return nil, err
+	}
 	r.timers = make(map[string]ports.Timer)
 	if o.Offline {
 		o.Model = offline.Echo{}
@@ -137,7 +141,9 @@ func New(o api.Options) (api.Runtime, error) {
 	}
 	o.Tools = nil
 	o.HTTP = nil
+	o.Hooks = nil
 	r.cfg = o
+	r.hooks.start()
 	return r, nil
 }
 
@@ -357,6 +363,7 @@ func (r *runtime) Close(ctx context.Context) error {
 			if r.cleanup != nil {
 				r.cleanup()
 			}
+			r.hooks.close()
 			close(r.closed)
 		}()
 	}

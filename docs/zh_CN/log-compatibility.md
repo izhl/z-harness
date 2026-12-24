@@ -13,6 +13,13 @@ go test -count=1 -race ./api/ports ./internal/sessionlog/jsonl ./examples/replay
 
 [示例](../../examples/replay/main.go)在临时目录新建会话。内置样例模型先请求查询颜色，经过注册、授权和参数校验后调用一次只读工具，再根据工具结果回答。两个新运行时都不配置模型和工具，各自执行一次 `Replay`。程序检查两份投影完全相同、模型发送两次、工具执行一次。成功时输出 JSON，其中 `status` 为 `completed`，`receipts.lookup.output` 为“样本 A 是蓝色。”，`charged_tokens` 为 30。示例结束会清理临时数据和密钥。
 
+<a id="loop-hooks"></a>
+## 循环生命周期回调
+
+沿用格式 1、原有事件、模型请求和游标。构造新增 `Hooks` 字段的 `api.Options` 时请使用具名字段。仅开启观察保留旧绑定，重启可切换。已有会话保持无决策配置。
+
+启用决策时，配置摘要额外绑定 `loop-hooks/v1` 与按顺序排列的 `PolicyID`。每项 ID 必须唯一、非空白且不超过 128 个 UTF-8 字节。宿主负责在语义变化时更改 ID，运行时无法验证函数实现。增加、移除、替换或重排决策后续写会返回 `ports.ErrBinding`。新策略请另开会话。只读回放无需回调和模型凭据，原有权限检查继续生效。回退时请为已绑定会话保留兼容写者，或恢复升级前完整备份。切勿修改持久摘要。详见[事件语义](event-contract.md#loop-hooks)和[交接测试](../../test/hooks_test.go)。
+
 <a id="local-summaries"></a>
 ## 本地摘要
 

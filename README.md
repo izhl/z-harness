@@ -83,6 +83,8 @@ For [live output and console controls](docs/live.md), add `--live` to `run` or `
 
 Use [`harness code`](docs/coding.md) to opt into a workspace session. The model can read eligible files in the chosen directory. Review each proposed edit, write and `gofmt -d` check before approving it. The guide shows how to inspect pending calls, reject or cancel work, [set a session token budget](docs/coding.md#session-token-budget) and [verify interrupted writes](docs/coding.md#unknown-writes). The regular `run` command keeps local tools disabled.
 
+Add [`--hook-trace`](docs/coding.md#loop-hooks) to trace live dispatch and settlement on stderr. Start with `--hook-read-only` to veto writes, edits and Go tests even after approval. Keep that restriction through recovery. Go applications can [combine trusted callbacks](examples/embed/hooks_test.go) in `api.Options.Hooks`.
+
 Add [`--correct-truncated`](docs/coding.md#incomplete-tool-calls) to `harness code` to allow one extra model step per turn when an output limit cuts off tool arguments. The CLI discards the whole batch. Review any replacement proposal separately. Repeat the flag on approval and resume.
 
 For long coding sessions, [`--auto-compact`](docs/coding.md#local-context-summaries) keeps older evidence as locally selected quotations. The optional `--context-tokens` target defaults to 32,768 including output. An explicit window rejection can cost one extra step and request. Keep the same options for approvals and resume. The default is off.

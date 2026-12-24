@@ -25,6 +25,7 @@ const usage = `harness demo --offline [--session ID]
 harness run --session ID --prompt TEXT (--offline | --endpoint URL --model NAME)
 harness code --workspace DIR --dir STATE --session ID --endpoint URL --model NAME
   [--action start|pending|approve|reject|cancel|resume|verify] [--prompt TEXT] [--token ID]
+  [--hook-trace] [--hook-read-only] [--stream | --live]
   [--auto-compact [--context-tokens N]] [--repeat-reminder] [--correct-truncated] [--go-test] [--token-budget N --byte-upper-bound] [--conclusion RESULT --evidence ID]
 harness resume --session ID (--offline | --endpoint URL --model NAME) [--prompt TEXT]
 harness replay --session ID [--after SEQ]
@@ -68,8 +69,11 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 	fs := flag.NewFlagSet(mode, flag.ContinueOnError)
 	var coding codeOptions
 	var correctTruncated, repeatReminder, autoCompact bool
+	var hookTrace, hookReadOnly bool
 	var contextTokens int
 	if mode == "code" {
+		fs.BoolVar(&hookTrace, "hook-trace", false, "Write best-effort lifecycle JSON lines to stderr (no inputs or results)")
+		fs.BoolVar(&hookReadOnly, "hook-read-only", false, "Veto write, edit and go_test after approval (repeat for all writable operations)")
 		fs.BoolVar(&autoCompact, "auto-compact", false, "Summarize older history locally and allow one smaller request after a window rejection (extra usage, repeat flags on resume and approval)")
 		fs.IntVar(&contextTokens, "context-tokens", 32768, "Advisory target including reserved output for --auto-compact")
 		fs.BoolVar(&repeatReminder, "repeat-reminder", false, "Advise after 3, 5 and 8 identical reads or checks (repeat this flag on resume and approval)")
@@ -213,6 +217,24 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 			}
 		}
 		cfg.CorrectTruncated = correctTruncated
+		if hookTrace {
+			// A detached diagnostic reader cannot terminate a coding session.
+			pipe := make(chan os.Signal, 1)
+			signal.Notify(pipe, syscall.SIGPIPE)
+			defer signal.Stop(pipe)
+			trace := json.NewEncoder(os.Stderr)
+			cfg.Hooks = append(cfg.Hooks, ports.LoopHook{Observe: func(_ context.Context, e ports.HookEvent) error {
+				return trace.Encode(e)
+			}})
+		}
+		if hookReadOnly {
+			cfg.Hooks = append(cfg.Hooks, ports.LoopHook{PolicyID: "code/read-only/v1", Decide: func(_ context.Context, e ports.HookEvent) (ports.HookDecision, error) {
+				if e.Stage == ports.HookToolBefore && e.Effect != ports.ReadOnly {
+					return ports.HookDeny, nil
+				}
+				return ports.HookAllow, nil
+			}})
+		}
 		if repeatReminder {
 			cfg.RepeatReminder = comparableObservation
 			notices := make(repeatNotices, 128)

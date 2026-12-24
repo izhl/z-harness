@@ -277,6 +277,34 @@ func (h *handle) send(ctx context.Context) error {
 	if err := h.checkForkRead(ctx); err != nil {
 		return err
 	}
+	var point ports.HookEvent
+	var sent bool
+	permit := func(ctx context.Context) error {
+		if deferDispatch {
+			if err := h.dispatchHTTP(ctx); err != nil {
+				return err
+			}
+		}
+		if h.r.hooks.enabled() {
+			h.mu.Lock()
+			point = s.DispatchHook("")
+			h.mu.Unlock()
+			if err := h.beforeModel(ctx, point); err != nil {
+				point.Stage, point.Code = ports.HookModelBlocked, "denied"
+				h.r.hooks.emit(point)
+				return err
+			}
+			sent = true
+		}
+		return nil
+	}
+	// Custom adapters may send as soon as they are entered. The native client
+	// can wait until credentials are available and the request is ready.
+	if !nativeClient && h.r.hooks.enabled() {
+		if err := permit(ctx); err != nil {
+			return err
+		}
+	}
 	var answer ports.ModelResponse
 	metered, trusted := model.(ports.MeteredModel)
 	live, streaming := model.(ports.DeltaModel)
@@ -308,13 +336,17 @@ func (h *handle) send(ctx context.Context) error {
 			if validStart && event.Hash(payload) == s.Frozen.Digest {
 				h.usage = terminalUsage(attempt, receipt, answer, err)
 			}
-		} else if deferDispatch {
-			answer, err = client.SendWithDispatch(ctx, payload, h.dispatchHTTP, start, delta)
+		} else if nativeClient && (deferDispatch || h.r.hooks.enabled()) {
+			answer, err = client.SendWithDispatch(ctx, payload, permit, start, delta)
 		} else {
 			answer, err = live.SendDeltas(ctx, payload, start, delta)
 		}
 	} else {
 		answer, err = model.Send(ctx, json.RawMessage(payload), start)
+	}
+	if sent {
+		point.Stage = ports.HookModelReturn
+		h.r.hooks.emit(point)
 	}
 	// 原生传输内部核验终态。普通适配器的失败返回值不能替代预留。
 	if nativeClient && started {

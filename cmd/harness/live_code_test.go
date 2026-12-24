@@ -99,7 +99,7 @@ func TestLiveApproval(t *testing.T) {
 		}
 		return streamEnd
 	})
-	p := launchCLI(t, binary, append(s.flags, "--live", "--prompt", "start")...)
+	p := launchCLI(t, binary, append(s.flags, "--live", "--hook-trace", "--prompt", "start")...)
 	first, second := p.review("write"), p.review("write")
 	p.send("/steer adjust")
 	p.until(`"type":"queued"`)
@@ -126,7 +126,8 @@ func TestLiveApproval(t *testing.T) {
 	if len(pending.Proposals) != 2 || pending.Proposals[0].Decision != "approved" || pending.Proposals[1].Decision != "" {
 		t.Fatal("lost partial approval")
 	}
-	p = launchCLI(t, binary, append(s.flags, "--live", "--action", "resume")...)
+	firstTrace := p.trace
+	p = launchCLI(t, binary, append(s.flags, "--live", "--hook-trace", "--action", "resume")...)
 	id := p.review("write")
 	p.send("/approve " + second)
 	p.until("invalid_command")
@@ -136,6 +137,34 @@ func TestLiveApproval(t *testing.T) {
 	p.send("/reject " + id)
 	p.until("tool/dispatch-recorded")
 	p.finish(true)
+	var start, end, step, send, returned, paired int
+	var turn ports.EventSeq
+	for _, e := range append(firstTrace, p.trace...) {
+		switch e.Stage {
+		case ports.HookTurnStart:
+			if e.Seq <= turn {
+				t.Fatal("repeated turn start")
+			}
+			start++
+			turn = e.Seq
+		case ports.HookTurnEnd:
+			end++
+		case ports.HookStepStart:
+			step++
+		case ports.HookModelReturn:
+			send++
+		case ports.HookToolReturn:
+			returned++
+		case ports.HookResultCommit:
+			paired++
+		}
+		if e.TurnSeq != turn {
+			t.Fatal("changed turn across approval or steering")
+		}
+	}
+	if start != 2 || end != 2 || step != 3 || send != 3 || returned != 1 || paired != 2 {
+		t.Fatal("live hook counts", start, end, step, send, returned, paired)
+	}
 	if b, _ := os.ReadFile(filepath.Join(s.work, "new.go")); string(b) != "package p" {
 		t.Fatal("missing approved effect")
 	}
