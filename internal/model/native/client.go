@@ -26,6 +26,7 @@ var ErrContextLength = errors.New("provider context length exceeded")
 type Client struct {
 	// DetectIncomplete enables inspection of discarded length frames.
 	DetectIncomplete bool
+	DetectOverflow   bool
 	opts             ports.HTTPOptions
 	transport        *http.Transport
 }
@@ -156,9 +157,9 @@ func (c *Client) readResponse(resp *http.Response, delta func(string) error) (po
 	// 413 及受限解析的 400 有独立的输入拒绝语义，其余已知超长响应均不可重试。
 	limit := c.opts.MaxResponseBytes
 	switch {
-	case resp.StatusCode == http.StatusBadRequest:
+	case resp.StatusCode == http.StatusBadRequest || c.DetectOverflow && resp.StatusCode == http.StatusRequestEntityTooLarge:
 		status := &ports.ModelHTTPError{StatusCode: resp.StatusCode}
-		if contextExceeded(resp, limit) {
+		if contextExceeded(resp, limit, c.DetectOverflow) {
 			return zero, errors.Join(status, ErrContextLength)
 		}
 		return zero, status
@@ -172,12 +173,12 @@ func (c *Client) readResponse(resp *http.Response, delta func(string) error) (po
 		return zero, err
 	}
 	defer body.Close()
-	a := assembly{delta: delta, detectIncomplete: c.DetectIncomplete}
+	a := assembly{delta: delta, detectIncomplete: c.DetectIncomplete, detectOverflow: c.DetectOverflow && resp.StatusCode == http.StatusOK}
 	out, err := a.decode(&responseReader{R: body, N: limit + 1}, c.opts.Stream)
 	// SSE 可能先读到缓冲内的 DONE，而 gzip 已经在读取校验尾时触发限额。
 	// 保留在先的交付错误和合法前缀，但不能采信越界响应的计量。
 	if wire != nil && wire.N == 0 {
-		if err == nil {
+		if err == nil || errors.Is(err, ErrContextLength) {
 			err = ports.ErrModelTooLarge
 		}
 		return zero, err
@@ -220,7 +221,7 @@ func (r *responseReader) Read(p []byte) (int, error) {
 }
 
 // 只匹配完整、无重复键的结构化错误码。正文不进入错误或日志。
-func contextExceeded(resp *http.Response, limit int64) bool {
+func contextExceeded(resp *http.Response, limit int64, exclusive bool) bool {
 	limit = min(limit, 64<<10)
 	r, _, err := responseBody(resp, limit)
 	if err != nil {
@@ -228,11 +229,35 @@ func contextExceeded(resp *http.Response, limit int64) bool {
 	}
 	defer r.Close()
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
-	if err != nil || int64(len(data)) > limit || !strictjson.ValidFold(data) {
+	return err == nil && int64(len(data)) <= limit && contextError(data, exclusive)
+}
+
+func contextError(data []byte, exclusive bool) bool {
+	if len(data) > 64<<10 || !strictjson.ValidFold(data) {
 		return false
 	}
 	var reply, detail map[string]json.RawMessage
 	var code string
-	return json.Unmarshal(data, &reply) == nil && json.Unmarshal(reply["error"], &detail) == nil &&
-		json.Unmarshal(detail["code"], &code) == nil && code == "context_length_exceeded"
+	if json.Unmarshal(data, &reply) != nil || json.Unmarshal(reply["error"], &detail) != nil ||
+		json.Unmarshal(detail["code"], &code) != nil || code != "context_length_exceeded" {
+		return false
+	}
+	if !exclusive {
+		return true
+	}
+	if len(reply) != 1 {
+		return false
+	}
+	for k, v := range detail {
+		switch k {
+		case "code", "message", "type", "param":
+			var value string
+			if json.Unmarshal(v, &value) != nil {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }

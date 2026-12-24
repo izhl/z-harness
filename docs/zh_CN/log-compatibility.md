@@ -13,6 +13,13 @@ go test -count=1 -race ./api/ports ./internal/sessionlog/jsonl ./examples/replay
 
 [示例](../../examples/replay/main.go)在临时目录新建会话。内置样例模型先请求查询颜色，经过注册、授权和参数校验后调用一次只读工具，再根据工具结果回答。两个新运行时都不配置模型和工具，各自执行一次 `Replay`。程序检查两份投影完全相同、模型发送两次、工具执行一次。成功时输出 JSON，其中 `status` 为 `completed`，`receipts.lookup.output` 为“样本 A 是蓝色。”，`charged_tokens` 为 30。示例结束会清理临时数据和密钥。
 
+<a id="local-summaries"></a>
+## 本地摘要
+
+沿用格式 1 和已有事件名。`Context.AutoCompactTokens` 为零时省略新字段，保持现有配置摘要。老会话继续关闭，新会话启用后绑定目标值及策略版本，审批和恢复须沿用。`ports.ContextOptions` 和 `ports.ContextView` 新增字段，Go 调用方应使用具名字段构造。模型、运行时和句柄接口不变。
+
+启用后使用兼容版本读取，离线核对[恢复批次](event-contract.md#window-recovery)，受控会话仍需授权回调。[断点测试](../../internal/agent/compact_test.go)覆盖派发前后接管及来源下标、期限、尝试和正文不符。回退时保留兼容程序读取这些日志，在旧版本新建独立会话，或恢复升级前完整备份。不要删改已有事件字段。
+
 ## 重复工具调用提醒
 
 关闭时省略新增字段，原配置摘要和请求编码不变。旧会话沿用关闭状态。启用时将 `repeat-reminder/v1` 纳入配置摘要，审批和恢复时保持一致。只读回放无需模型和选择回调。事件类型与格式版本均不变。

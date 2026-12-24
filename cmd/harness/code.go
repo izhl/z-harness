@@ -79,26 +79,27 @@ type proposal struct {
 }
 
 type codeReport struct {
-	Repair            string               `json:"repair,omitempty"`
-	Steps             int                  `json:"steps,omitempty"`
-	RuntimeStatus     ports.Status         `json:"runtime_status,omitempty"`
-	Session           ports.SessionID      `json:"session_id"`
-	Status            ports.Status         `json:"status"`
-	LastSeq           ports.EventSeq       `json:"last_seq"`
-	ChargedTokens     int64                `json:"charged_tokens"`
-	EstimatedAttempts int                  `json:"estimated_attempts"`
-	Workspace         string               `json:"cwd"`
-	Limits            string               `json:"limits"`
-	Cancel            string               `json:"cancel_token,omitempty"`
-	Deadline          *time.Time           `json:"deadline,omitempty"`
-	Proposals         []proposal           `json:"proposals,omitempty"`
-	Messages          []ports.Message      `json:"messages,omitempty"`
-	Unverified        []ports.Verification `json:"unverified,omitempty"`
-	Verification      *ports.Verification  `json:"verification,omitempty"`
+	Compact           *ports.CompactEvidence `json:"compact,omitempty"`
+	Repair            string                 `json:"repair,omitempty"`
+	Steps             int                    `json:"steps,omitempty"`
+	RuntimeStatus     ports.Status           `json:"runtime_status,omitempty"`
+	Session           ports.SessionID        `json:"session_id"`
+	Status            ports.Status           `json:"status"`
+	LastSeq           ports.EventSeq         `json:"last_seq"`
+	ChargedTokens     int64                  `json:"charged_tokens"`
+	EstimatedAttempts int                    `json:"estimated_attempts"`
+	Workspace         string                 `json:"cwd"`
+	Limits            string                 `json:"limits"`
+	Cancel            string                 `json:"cancel_token,omitempty"`
+	Deadline          *time.Time             `json:"deadline,omitempty"`
+	Proposals         []proposal             `json:"proposals,omitempty"`
+	Messages          []ports.Message        `json:"messages,omitempty"`
+	Unverified        []ports.Verification   `json:"unverified,omitempty"`
+	Verification      *ports.Verification    `json:"verification,omitempty"`
 }
 
 func (w *workspace) report(view ports.ReplayView) codeReport {
-	r := codeReport{Session: view.SessionID, Status: view.Status, Workspace: w.root.Name(),
+	r := codeReport{Compact: view.Context.Auto, Session: view.SessionID, Status: view.Status, Workspace: w.root.Name(),
 		LastSeq: view.LastSeq, ChargedTokens: view.ChargedTokens, EstimatedAttempts: view.EstimatedAttempts,
 		Limits: fmt.Sprintf("%d bytes/file, %d bytes/check output, %s/tool", fileLimit, diffLimit, toolTimeout)}
 	for i := len(view.Messages) - 1; i >= 0; i-- {

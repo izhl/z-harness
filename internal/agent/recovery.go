@@ -146,7 +146,7 @@ func (h *handle) closeTurn(ctx context.Context, status ports.Status, recovering 
 	continuable := h.declined == nil && (h.failure == "interrupted" || h.failure == "not_dispatched" || h.failure == "outcome_unknown" || h.failure == "policy_buffer_lost")
 	// Steering cannot cause another model request after losing a
 	// dispatched correction. Committed tool results keep their usual handoff.
-	if s.Feedback != nil && s.Feedback.CorrectTruncated && s.Sent {
+	if s.RecoveringWindow() && !s.Anchor || s.Sent && (s.Auto != nil || s.Feedback != nil && s.Feedback.CorrectTruncated) {
 		continuable = false
 	}
 	batch = append(batch, h.discard(h.failure)...)

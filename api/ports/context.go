@@ -4,10 +4,13 @@ import "errors"
 
 // ContextOptions 控制已闭合历史的派生视图。零值不增加工具或额外模型请求。
 type ContextOptions struct {
-	ExcerptBytes  int  // 非零时主动缩短长结果。仅配置窗口时，在压力阈值触发。
-	KeepRecent    int  // 工具按完整助手步骤、文本按已完成问答分别保护，默认 1。
-	Tools         bool // 注册 context_read 和 context_propose，须显式授权。
-	TextSummaries bool `json:"text_summaries,omitempty"` // 允许宿主提交旧文本轮次摘要，须配置 AuthorizeContext。
+	// AutoCompactTokens sets a local context target including reserved output.
+	// Zero disables local summaries and recovery. This estimate grants no budget.
+	AutoCompactTokens int  `json:"auto_compact_tokens,omitempty"`
+	ExcerptBytes      int  // 非零时主动缩短长结果。仅配置窗口时，在压力阈值触发。
+	KeepRecent        int  // 工具按完整助手步骤、文本按已完成问答分别保护，默认 1。
+	Tools             bool // 注册 context_read 和 context_propose，须显式授权。
+	TextSummaries     bool `json:"text_summaries,omitempty"` // 允许宿主提交旧文本轮次摘要，须配置 AuthorizeContext。
 }
 
 var ErrContextRejected = errors.New("context change rejected")
@@ -47,8 +50,22 @@ type ContextAccess struct {
 	Offset, Limit         int
 }
 
+// CompactEvidence describes local selection without duplicating message contents.
+// Groups contains original assistant message indices in chronological order.
+// BeforeBytes is -1 when the original request exceeded the serialization limit.
+type CompactEvidence struct {
+	Policy         string `json:"policy"`
+	TargetTokens   int    `json:"target_tokens"`
+	BeforeBytes    int    `json:"before_bytes"`
+	WireBytes      int    `json:"wire_bytes"`
+	EstimatedInput int    `json:"estimated_input"`
+	Groups         []int  `json:"groups,omitempty"`
+	Recovered      bool   `json:"recovered,omitempty"`
+}
+
 // ContextView 随只读回放返回。Messages 是当前可见历史，原始历史仍在 ReplayView.Messages。
 type ContextView struct {
+	Auto          *CompactEvidence        `json:"auto,omitempty"` // Last frozen primary request, independent of later edits.
 	Version       uint64                  `json:"version"`
 	LastEdit      EventSeq                `json:"last_edit,omitempty"`
 	Messages      []Message               `json:"messages,omitempty"`

@@ -21,6 +21,9 @@ func notify(o ports.Observer, m ports.Observation) {
 }
 
 func configure(o *api.Options) error {
+	if n := o.Context.AutoCompactTokens; n != 0 && (n <= o.MaxTokens+o.Window.Margin || n > 1<<30) {
+		return ports.ErrConfig
+	}
 	if !event.ValidWindowConfig(o.Window, o.MaxTokens) || !event.ValidWindowConfig(o.FailoverWindow, o.MaxTokens) {
 		return ports.ErrConfig
 	}
@@ -99,6 +102,9 @@ func extension(o api.Options) string {
 	if primary || fallback {
 		fields = append(fields, "terminal-usage/v1", primary, fallback)
 	}
+	if o.Context.AutoCompactTokens != 0 {
+		fields = append(fields, event.CompactPolicy)
+	}
 	if o.CorrectTruncated {
 		fields = append(fields, event.CorrectionCode)
 	}
@@ -112,6 +118,10 @@ func hardExtension(v string) string {
 	return event.Digest([]any{v, "hard-budget/v1"})
 }
 
+func equalPolicy(a, b *event.AutoPolicy) bool {
+	return a == b || a != nil && b != nil && *a == *b
+}
+
 func (r *runtime) textKeep() int {
 	if r.cfg.Context.TextSummaries {
 		return max(1, r.cfg.Context.KeepRecent)
@@ -119,8 +129,16 @@ func (r *runtime) textKeep() int {
 	return 0
 }
 
+func (r *runtime) autoPolicy() *event.AutoPolicy {
+	o := r.cfg
+	if o.Context.AutoCompactTokens == 0 {
+		return nil
+	}
+	return &event.AutoPolicy{Version: event.CompactPolicy, Target: o.Context.AutoCompactTokens, Keep: max(1, o.Context.KeepRecent), Controlled: o.AuthorizeContext != nil}
+}
+
 func (r *runtime) compatible(s *projection.State) bool {
-	if s.TextKeep() != r.textKeep() {
+	if s.TextKeep() != r.textKeep() || !equalPolicy(s.Auto, r.autoPolicy()) {
 		return false
 	}
 	if s.Extension == "" {

@@ -82,7 +82,7 @@ func (s *State) checkGroup(batch ports.CommittedBatch) error {
 func (s *State) validateGroup(batch ports.CommittedBatch, writing bool) error {
 	invalid := errors.Join(ports.ErrManualRepair, ports.ErrCorrupt)
 	var accepted, envelope, frame, anchor, terminal, success, blocked, failed, policy, dispatched, began bool
-	var refusal, retry, closing, correction bool
+	var refusal, retry, closing, correction, recovery bool
 	var attempt ports.AttemptID
 	var failure event.Data
 	var ledger ledgerCheck
@@ -100,6 +100,7 @@ func (s *State) validateGroup(batch ports.CommittedBatch, writing bool) error {
 			return nil
 		}
 		correction = correction || d.Code == event.CorrectionCode
+		recovery = recovery || d.Code == event.CompactPolicy || d.View != nil && d.View.Auto != nil && d.View.Auto.Recovered
 		if !ledger.observe(s, e.Type, d) {
 			return invalid
 		}
@@ -184,6 +185,12 @@ func (s *State) validateGroup(batch ports.CommittedBatch, writing bool) error {
 			anchor = true
 		}
 	}
+	if recovery {
+		if !s.validRecovery(batch.Events) {
+			return invalid
+		}
+		refusal = false
+	}
 	if correction && !s.validCorrection(batch.Events) {
 		return invalid
 	}
@@ -216,7 +223,7 @@ func (s *State) validateGroup(batch ports.CommittedBatch, writing bool) error {
 // A correction closes exactly one failed, settled attempt. The ordinary
 // ledger checks above still verify the usage, price and reservation.
 func (s *State) validCorrection(events []ports.EventEnvelope) bool {
-	if s.Canceled || !s.StepOpen || s.Correction != nil || !s.responseStarted ||
+	if s.Canceled || !s.StepOpen || s.RecoveringWindow() || s.Correction != nil || !s.responseStarted ||
 		s.Logical == nil || len(s.Logical.Tools) == 0 || len(s.Calls) != 0 || s.Pending != nil {
 		return false
 	}

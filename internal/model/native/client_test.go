@@ -382,3 +382,34 @@ func TestGzipStreamTrailer(t *testing.T) {
 		})
 	}
 }
+
+func TestExplicitWindowRejection(t *testing.T) {
+	const signal = `{"error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"HIDDEN","param":null}}`
+	const first = "data: " + signal + "\n\n"
+	const delta = "data: " + `{"choices":[{"delta":{"role":"assistant"}}]}` + "\n\n"
+	for i, tc := range []struct {
+		status       int
+		body         string
+		stream, want bool
+	}{
+		{200, signal, false, true}, {400, signal, false, true}, {413, signal, false, true},
+		{413, "", false, false}, {429, signal, false, false}, {500, signal, false, false}, {400, `{"error":{"message":"context_length_exceeded"}}`, false, false},
+		{400, signal[:len(signal)-1] + `,"choices":[]}`, false, false},
+		{200, signal[:len(signal)-1] + `,"usage":{}}`, false, false},
+		{200, strings.Replace(signal, "\"code\"", "\"CODE\":null,\"code\"", 1), false, false},
+		{200, signal + signal, false, false}, {200, first, true, true}, {200, "event: error\n" + first + "data: [DONE]\n\n", true, true},
+		{200, delta + first, true, false}, {200, first + delta, true, false}, {200, "event: refusal\n" + first, true, false}, {200, first + first, true, false}, {200, strings.TrimSuffix(first, "\n"), true, false},
+		{200, "data: " + `{"choices":[{"delta":{"refusal":"no"},"finish_reason":"stop"}]}` + "\n\n" + first, true, false},
+		{200, "data: " + `{"choices":[{"delta":{},"finish_reason":"length"}]}` + "\n\n" + first, true, false},
+	} {
+		client := newClient(t, ports.HTTPOptions{Stream: tc.stream}, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			io.WriteString(w, tc.body)
+		})
+		client.DetectOverflow = true
+		_, err := client.Send(t.Context(), json.RawMessage("{}"), func() error { return nil })
+		if err == nil || errors.Is(err, ErrContextLength) != tc.want || strings.Contains(err.Error(), "HIDDEN") {
+			t.Errorf("case %d wrong rejection %T", i, err)
+		}
+	}
+}

@@ -30,9 +30,11 @@ func (p *TakeoverProof) Confirms(old *TakeoverProof, epoch ports.LeaseEpoch, pay
 }
 
 type State struct {
-	repeat   repeatRun
-	history  contextState
-	Proposal ContextProposal
+	Auto         *event.AutoPolicy
+	ToolVersions map[string]string
+	repeat       repeatRun
+	history      contextState
+	Proposal     ContextProposal
 	// 只在从持久记录读取分支首批时暂存父投影，应用后立即释放。
 	prefixCheck   func(context.Context) error
 	ancestors     []ancestor
@@ -278,6 +280,10 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 		if s.LastSeq != 0 || d.Subject == "" || d.Binding == "" || d.TextKeep < 0 || d.TextKeep > 1024 {
 			return ports.ErrCorrupt
 		}
+		if p := d.Auto; p != nil && (p.Version != event.CompactPolicy || p.Keep < 1 || p.Keep > 1024 || p.Target <= 0 || p.Target > 1<<30) {
+			return ports.ErrCorrupt
+		}
+		s.Auto = d.Auto
 		s.history.TextKeep = d.TextKeep
 		s.Subject, s.Binding = d.Subject, d.Binding
 		s.Extension = d.Extension
@@ -362,7 +368,7 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 		if s.Turn == "" || s.StepOpen || s.Pending != nil {
 			return ports.ErrCorrupt
 		}
-		if d.Status == ports.Completed && s.TextKeep() > 0 {
+		if d.Status == ports.Completed && (s.TextKeep() > 0 || s.Auto != nil) {
 			s.closeTextTurn(seq)
 		}
 		s.Turn, s.Status = "", d.Status
@@ -449,7 +455,7 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 		s.Proposal.rejected = true
 	case "request/envelope-recorded":
 		if !s.StepOpen || s.envelopeRecorded || d.Logical == nil || event.Digest(d.Logical) != d.Digest ||
-			event.Digest(d.Logical.Messages) != event.Digest(s.Visible()) {
+			!s.validView(d) {
 			return ports.ErrCorrupt
 		}
 		if d.View != nil {
@@ -463,12 +469,13 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 		}
 		s.history.evidence = d.View
 		correcting := s.Correction != nil && s.Correction.DiscardedStep+1 == s.Step
-		if correcting != (s.Feedback != nil && s.Feedback.CorrectTruncated) || !s.repeat.matches(s.Feedback) ||
+		if correcting != (s.Feedback != nil && s.Feedback.CorrectTruncated) || !s.RecoveringWindow() && !s.repeat.matches(s.Feedback) ||
 			event.Digest(s.Feedback) != event.Digest(d.Logical.Feedback) {
 			return ports.ErrCorrupt
 		}
 		s.envelopeRecorded = true
 		s.Logical = d.Logical
+		s.ToolVersions = d.ToolVersions
 	case "request/attempt-started":
 		if (d.Window == nil) != (s.history.evidence == nil) {
 			return ports.ErrCorrupt

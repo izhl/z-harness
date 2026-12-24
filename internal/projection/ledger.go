@@ -49,7 +49,7 @@ func (s *State) Charge(usage ports.Usage) event.Data {
 // RetryCause 只验证已发生的尝试终因。随后收到的取消禁止新动作，但不抹掉旧事实。
 func (s *State) RetryCause(reason string, recovering bool) bool {
 	// A dispatched correction consumes its one request even on transport failure.
-	if s.Feedback != nil && s.Feedback.CorrectTruncated && s.Sent {
+	if s.RecoveringWindow() || recovering && s.Auto != nil && s.Sent || s.Feedback != nil && s.Feedback.CorrectTruncated && s.Sent {
 		return false
 	}
 	if s.Attempt == "" || s.Frames != 0 || s.Anchor || len(s.Calls) != 0 {

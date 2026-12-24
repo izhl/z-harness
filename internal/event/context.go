@@ -1,6 +1,10 @@
 package event
 
-import "github.com/izhl/z-harness/api/ports"
+import (
+	"time"
+
+	"github.com/izhl/z-harness/api/ports"
+)
 
 // 旧日志未另存读回标志，重放按冻结工具描述区分内置工具与同名自定义工具。
 const (
@@ -75,7 +79,49 @@ type Compaction struct {
 	Reverts    ports.EventSeq  `json:"reverts_seq,omitempty"`
 }
 
+const CompactPolicy = "local-summary/v1"
+
+// AutoPolicy is recorded at creation so offline readers can validate selection.
+type AutoPolicy struct {
+	Version    string `json:"version"`
+	Target     int    `json:"target"`
+	Keep       int    `json:"keep"`
+	Controlled bool   `json:"controlled,omitempty"`
+}
+
+// AutoView binds the single recovery to the rejected attempt and its frozen
+// envelope. The deadline never restarts when the writer changes.
+type AutoView struct {
+	ports.CompactEvidence
+	Deadline time.Time       `json:"deadline"`
+	Previous ports.AttemptID `json:"previous_attempt,omitempty"`
+	Original string          `json:"original_digest,omitempty"`
+}
+
+// Estimate is the local pressure heuristic only.
+func Estimate(n int) int { return (n + 2) / 3 }
+
+// Smaller requires both local readings and any trusted token count to fall.
+func Smaller(a, b ports.WindowEvidence) bool {
+	return a.Method == b.Method && b.WireBytes < a.WireBytes && Estimate(b.WireBytes) < Estimate(a.WireBytes) &&
+		(a.Method == ports.TokensUnknown || b.InputTokens < a.InputTokens)
+}
+
+// Extends requires a strict superset of the previous sorted selection.
+func Extends(prior, next []int) bool {
+	if len(next) <= len(prior) {
+		return false
+	}
+	for _, n := range next {
+		if len(prior) > 0 && n == prior[0] {
+			prior = prior[1:]
+		}
+	}
+	return len(prior) == 0
+}
+
 type ViewEvidence struct {
+	Auto    *AutoView            `json:"auto,omitempty"`
 	Through ports.EventSeq       `json:"through_seq"`
 	Version uint64               `json:"projection_version"`
 	History string               `json:"history_digest"`

@@ -52,6 +52,19 @@ An eligible `tool/outcome-recorded` carries `comparable=true`. Only the matching
 
 The next `developer/message-added` and `request/envelope-recorded` carry the same optional `feedback.repeat` with `tool`, `count` and `threshold`. Replay rejects a count inconsistent with committed evidence. The native adapter renders one system message before measuring the request. Custom adapters decide how to render `Feedback.Repeat`. The first `request/dispatched` consumes the pending threshold and supplies a copy in `Observation.Repeat`. This records permission to send. It cannot establish delivery to a provider or a change in model behavior. Transport retries preserve the frozen advice without another observer notice.
 
+<a id="window-recovery"></a>
+## Local summaries and window recovery
+
+With [local selection](context.md#local-summaries) enabled, `session/created.auto_policy` records `local-summary/v1`, the target, recent group count and presence of access control. Each primary envelope stores `context_evidence.auto` with the selection, sizes, estimate and deadline. The reader validates the logical messages against the source records and selected group indices. The primary attempt must match the frozen measurement, including the digest of the wire payload. The charged reservation still uses the usual ledger rules.
+
+An eligible rejection has no assistant frames. One atomic batch contains the following events in order.
+
+1. `request/failed` records `context_length_exceeded` with code `local-summary/v1`. Progress exposes this code at the original sequence.
+2. `request/usage-recorded`, `budget/settled` and `request/attempt-ended` close the original attempt. Unknown usage consumes the reservation. The ordinary retry flag is false.
+3. `step/ended` carries the same code. A new `step/started`, the original developer feedback if present and `request/envelope-recorded` freeze the smaller view without claiming more input. The envelope binds `previous_attempt`, `original_digest` and the original deadline. Tool definitions, versions, output limit and repeat advice remain unchanged. The first dispatch already consumed any observer notice.
+
+The new attempt requires a separate reservation and permission to send. The batch consumes the recovery allowance even if the writer stops before dispatch. Replay rejects a missing settlement or replacement envelope, unrelated source, changed deadline or inconsistent summary. A second rejection closes the turn normally. No tool is dispatched from a summary or a rejected response.
+
 ## Preflight rejection and stopping retries
 
 - If a native HTTP attempt has reserved its budget and local credential resolution then fails or returns an empty or malformed credential, the log keeps `request/attempt-started` and omits `request/dispatched`. The failed attempt closes with `credential_unavailable`. Both `request/usage-recorded` and `budget/settled` record zero tokens and zero cost for this attempt. The estimated charge count stays unchanged. Earlier dispatched attempts settle independently. Resubmission with the same key reuses the original receipt. Continue with a new command once credentials are available.

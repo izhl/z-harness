@@ -15,6 +15,7 @@ const (
 )
 
 type Data struct {
+	Auto            *AutoPolicy           `json:"auto_policy,omitempty"`
 	TextKeep        int                   `json:"text_keep,omitempty"`
 	Review          *ports.BudgetReview   `json:"budget_review,omitempty"`
 	Metering        *Metering             `json:"metering,omitempty"`

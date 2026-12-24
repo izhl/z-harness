@@ -41,6 +41,26 @@ coding_session --action cancel --token 'cancel_token from the paused turn'
 - The group has a ten-minute deadline. A stale or invalid target cannot be approved. Reject it or cancel the turn. A change detected after approval also prevents the operation. Ask the model to read again in a fresh step.
 - Ctrl+C requests shutdown of active work. Completed changes remain in place. After an interrupt or lost response, inspect `pending` and use `coding_session --action resume` to recover, settle an expired group or finish a recorded handoff. Resume can run previously approved work. For a new turn, use `coding_session --action resume --prompt 'Read example.go again.'`.
 
+## Local context summaries
+
+Start a new session with `--auto-compact`. The optional `--context-tokens` target defaults to 32768 and includes the output reservation. Use the same settings on subsequent invocations, including approval and resume. JSON, `--stream` and `--live` use the same policy.
+
+```sh
+inspect_files() {
+  ./harness code --workspace "$work" --dir "$state" --session volumes \
+    --auto-compact --context-tokens 16384 \
+    --endpoint http://127.0.0.1:8080/v1/chat/completions --model local "$@"
+}
+inspect_files --prompt 'Read the notes in order and list decisions that still apply.'
+inspect_files --action resume --prompt 'Include unresolved questions.'
+```
+
+The [local selector](context.md#local-summaries) quotes older history without calling a second model. It preserves user instructions and recent tool groups. It can miss facts or quote outdated decisions. Check originals before acting. A tool-shaped string in ordinary text stays text. Only structured calls can request an operation, and only a successful test of the current snapshot counts as a verified repair.
+
+The optional `compact` report describes the last frozen primary request. Compare `before_bytes`, `wire_bytes`, `estimated_input` and the original assistant indices in `groups`. The local estimate cannot establish provider usage or authorize a hard budget. The normal `charged_tokens` and `estimated_attempts` fields still cover all attempts.
+
+An explicit context rejection can consume an extra step and model request. The replacement requires a strictly smaller input and available budget. A single protected group can prevent any savings. The single-attempt `--go-test` profile allows local selection only. Neither a dropped stream nor malformed model output qualifies for window recovery. Run `go test -count=1 -v -run '^TestCompact' ./cmd/harness` for synthetic loopback checks.
+
 ## Repeated observations
 
 Add `--repeat-reminder` when starting a new session and keep it for decisions and recovery. The option is off by default. It works with JSON, `--stream` and `--live`.

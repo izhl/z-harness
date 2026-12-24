@@ -24,7 +24,10 @@ func (h *handle) prepareView(ctx context.Context, logical *ports.ModelRequest) (
 		logical.Messages = withInput(s.Visible(), s.Claim)
 		return h.render(ctx, *logical, s.Context.Evidence != nil || s.Context.Version > 0)
 	}
-	if !automatic && change == nil {
+	// Preserve explicit excerpting. Under implicit window pressure the
+	// local selector needs the full evidence before a prefix can hide it.
+	implicit := o.Context.ExcerptBytes == 0 && !o.Context.Tools
+	if change == nil && (!automatic || s.Auto != nil && implicit) {
 		return render()
 	}
 	wire, before, err := render()

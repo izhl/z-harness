@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added optional [local context summaries](docs/context.md#local-summaries) through `ContextOptions.AutoCompactTokens` and `harness code --auto-compact`. A confirmed input window rejection can use one separately budgeted, smaller request. Existing sessions keep their original behavior.
+
 - Added [`harness code --repeat-reminder`](docs/coding.md#repeated-observations) and the optional `api.Options.RepeatReminder` result selector. Repeated read-only observations can trigger advice in the next scheduled request. Existing sessions keep the option off.
 - Added [`harness code --correct-truncated`](docs/coding.md#incomplete-tool-calls) and `api.Options.CorrectTruncated`. For a confirmed output limit with unfinished tool arguments, the native HTTP client can request one fresh proposal per turn. The discarded batch consumes its own step and usage. The default remains off.
 

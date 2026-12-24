@@ -53,7 +53,7 @@ func (r *runtime) fork(ctx context.Context, c ports.ControlCommand, subject, dig
 		return zero, err
 	}
 	events := []ports.SessionEvent{
-		event.New("session/created", event.Data{Subject: parent.Subject, Binding: parent.Binding, Extension: parent.Extension, TextKeep: parent.TextKeep()}),
+		event.New("session/created", event.Data{Subject: parent.Subject, Binding: parent.Binding, Extension: parent.Extension, TextKeep: parent.TextKeep(), Auto: parent.Auto}),
 		event.New("session/forked", event.Data{Subject: subject, Digest: digest, Fork: &origin}),
 	}
 	header := ports.SessionHeader{TenantID: c.TenantID, SessionID: child, Owner: rand.Text(), TTL: ttl, Events: events}
