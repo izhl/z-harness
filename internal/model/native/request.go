@@ -70,7 +70,11 @@ func (c *Client) Prepare(ctx context.Context, req ports.ModelRequest) (json.RawM
 		if err != nil {
 			return nil, ports.ErrModelProtocol
 		}
-		body.Messages = append(body.Messages, message{Role: "developer", Content: "Resource report " + string(b)})
+		report := "Resource report " + string(b)
+		if req.Feedback.CorrectTruncated {
+			report += "\nOutput limit interrupted the last tool batch. None ran. Send a shorter, complete request for remaining work only."
+		}
+		body.Messages = append(body.Messages, message{Role: "developer", Content: report})
 	}
 	if c.opts.Stream {
 		body.StreamOptions = map[string]bool{"include_usage": true}

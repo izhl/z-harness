@@ -85,11 +85,12 @@ type Price struct {
 	InputMicros, OutputMicros int64
 }
 type Feedback struct {
-	Used           int64  `json:"used_tokens"`
-	RemainingSteps int    `json:"remaining_steps"`
-	ElapsedMS      int64  `json:"elapsed_ms"`
-	Cost           string `json:"cost"`
-	Cache          string `json:"cache"`
+	CorrectTruncated bool   `json:"correct_truncated,omitempty"`
+	Used             int64  `json:"used_tokens"`
+	RemainingSteps   int    `json:"remaining_steps"`
+	ElapsedMS        int64  `json:"elapsed_ms"`
+	Cost             string `json:"cost"`
+	Cache            string `json:"cache"`
 }
 type InputMode string
 

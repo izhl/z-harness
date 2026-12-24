@@ -62,6 +62,7 @@ func (h *handle) freeze(ctx context.Context) error {
 			cost = fmt.Sprintf("%d micro-%s", s.CostMicros, cfg.Price.Currency)
 		}
 		logical.Feedback = &ports.Feedback{Used: s.ChargedTokens, RemainingSteps: cfg.MaxSteps - s.Step, ElapsedMS: h.elapsed() / 1e6, Cache: "unknown", Cost: cost}
+		logical.Feedback.CorrectTruncated = s.Correction != nil && s.Correction.DiscardedStep == s.Step
 		batch = append(batch, event.New("developer/message-added", event.Data{Feedback: logical.Feedback}))
 	}
 	wire, measure, err := h.prepareView(ctx, &logical)
@@ -187,7 +188,7 @@ func classify(err error) string {
 	case errors.Is(err, ports.ErrModelCredential):
 		return "credential_unavailable"
 	case errors.Is(err, ports.ErrToolArgsTruncated):
-		return "TOOL_ARGS_TRUNCATED"
+		return event.ToolArgsTruncated
 	case errors.Is(err, ports.ErrModelOutputLimit):
 		return "output_truncated"
 	case errors.Is(err, ports.ErrModelTruncated):
@@ -310,6 +311,12 @@ func (h *handle) send(ctx context.Context) error {
 		return errResponseLimit
 	}
 	if err != nil {
+		// Only the native decoder can attest both the terminal boundary
+		// and an unfinished batch. A broken stream shares the public error.
+		if nativeClient && validStart && errors.Is(err, ports.ErrToolArgsTruncated) && answer.FinishReason == "length" &&
+			h.r.cfg.CorrectTruncated && s.Correction == nil && len(s.Logical.Tools) != 0 && s.Charge(h.usage).Variance == nil {
+			return h.discardTruncated(ctx)
+		}
 		return err
 	}
 	if !started || event.Hash(payload) != s.Frozen.Digest {
@@ -342,6 +349,21 @@ func (h *handle) send(ctx context.Context) error {
 		return err
 	}
 	return h.success(ctx, answer, parts)
+}
+
+// Settle and consume the allowance atomically. The driver then runs the
+// ordinary next-step checks, discovery and reservation on the same turn.
+func (h *handle) discardTruncated(ctx context.Context) error {
+	s := h.s
+	d := event.Data{Attempt: s.Attempt, Reason: event.ToolArgsTruncated, Code: event.CorrectionCode}
+	batch := []ports.SessionEvent{event.New("request/failed", d)}
+	batch = append(batch, h.settlement(h.usage, d.Reason, false)...)
+	if s.Frames > 0 {
+		d.Result = s.Prefix
+		batch = append(batch, event.New("assistant/message-interrupted", d))
+	}
+	batch = append(batch, event.New("step/ended", event.Data{Step: s.Step, Code: event.CorrectionCode}))
+	return h.commit(ctx, batch...)
 }
 
 // 异常返回与用量分开核验。即使封装错误包含多个原因，也不能把传输失败当作完整终态。

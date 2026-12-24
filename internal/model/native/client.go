@@ -24,8 +24,10 @@ import (
 var ErrContextLength = errors.New("provider context length exceeded")
 
 type Client struct {
-	opts      ports.HTTPOptions
-	transport *http.Transport
+	// DetectIncomplete enables inspection of discarded length frames.
+	DetectIncomplete bool
+	opts             ports.HTTPOptions
+	transport        *http.Transport
 }
 
 var _ ports.DeltaModel = (*Client)(nil)
@@ -170,7 +172,8 @@ func (c *Client) readResponse(resp *http.Response, delta func(string) error) (po
 		return zero, err
 	}
 	defer body.Close()
-	out, err := decodeWithSink(&responseReader{R: body, N: limit + 1}, c.opts.Stream, delta)
+	a := assembly{delta: delta, detectIncomplete: c.DetectIncomplete}
+	out, err := a.decode(&responseReader{R: body, N: limit + 1}, c.opts.Stream)
 	// SSE 可能先读到缓冲内的 DONE，而 gzip 已经在读取校验尾时触发限额。
 	// 保留在先的交付错误和合法前缀，但不能采信越界响应的计量。
 	if wire != nil && wire.N == 0 {

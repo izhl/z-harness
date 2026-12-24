@@ -41,6 +41,27 @@ coding_session --action cancel --token 'cancel_token from the paused turn'
 - The group has a ten-minute deadline. A stale or invalid target cannot be approved. Reject it or cancel the turn. A change detected after approval also prevents the operation. Ask the model to read again in a fresh step.
 - Ctrl+C requests shutdown of active work. Completed changes remain in place. After an interrupt or lost response, inspect `pending` and use `coding_session --action resume` to recover, settle an expired group or finish a recorded handoff. Resume can run previously approved work. For a new turn, use `coding_session --action resume --prompt 'Read example.go again.'`.
 
+## Incomplete tool calls
+
+By default, an output limit stops the turn. To allow one fresh model request, add the flag to the helper above and choose a fresh session ID. Run each command separately and inspect the current proposal before approving it.
+
+```sh
+short_session() {
+  ./harness code --workspace "$work" --dir "$state" --session shorter --correct-truncated \
+    --endpoint http://127.0.0.1:8080/v1/chat/completions --model local "$@"
+}
+short_session --prompt 'Read example.go and propose a small edit.'
+short_session --action pending
+short_session --action approve --token 'token from the new proposal'
+short_session --action resume
+```
+
+The native client requires a complete response with `finish_reason=length`, unfinished tool arguments and tools offered on that step. SSE also requires `[DONE]`. The last call may still lack its ID and name. Even a complete write earlier in the batch gets no approval and never runs. The next step uses a short instruction without the discarded arguments. It repeats discovery, policy and argument checks. Only the replacement calls are eligible for execution, with fresh approval for each protected operation.
+
+The extra request consumes a step, time and usage within the original limits. It may incur charges. A second truncation ends the turn. Missing budget, a refusal, a broken tool stream, malformed arguments on a normal finish, text alone or a fully formed batch at the cap cannot trigger correction. A dispatched correction is never automatically retried. Already committed results remain in history. Check unknown effects through [verification](#unknown-writes).
+
+Keep the flag on subsequent writes, approvals and recovery, including `--stream`, [`--live`](live.md) and `--go-test`. The Go repair limit stays at eight steps including discarded steps. A passing retest on the current revision is still required. Plain `run` and `resume` have no workspace tools and reject the flag. Use `code --action resume` for coding sessions. Read-only `replay` takes no model flags.
+
 ## Repair a Go package
 
 Use `--go-test` only with a small package you have reviewed and can share with the endpoint. **Approving a test compiles and runs the package, including initialization and test code.** Use a disposable copy with no secrets. Keep other writers out for the entire task. This mode requires macOS, the formatter described above, and trusted installations of `/usr/local/go/bin/go` (Go 1.24 or newer) and `/usr/bin/sandbox-exec`. Both executables and their parent directories must be root-owned, free of symlinks and protected from group and other writes. There is no fallback to unrestricted execution.

@@ -77,6 +77,8 @@ printf '%s' '介绍一下这本书' | ./harness run --session book1 \
 
 远程端点使用 HTTPS。请确认模型可接收这段历史及工具结果。CLI 默认把状态放在当前目录的 `.z-harness/`，可用 `--dir` 指定私有目录。数据与密钥分开存储，正式使用时应分开保护和备份。密钥遗失无法回放。
 
+[`harness code --correct-truncated`](docs/coding.md#incomplete-tool-calls) 允许模型在输出达限、工具参数未完成时每轮重新生成一次。默认关闭。整批丢弃，下一步单独计量，替代提案仍需逐项审批。审批和恢复沿用相同开关。支持普通响应、`--stream`、`--live` 和 macOS 的 `--go-test`。普通 `run`、`resume` 不注册工作区工具。只读 `replay` 无需开关。
+
 ## 独立构建与抽取
 
 ```sh

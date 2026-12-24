@@ -117,6 +117,7 @@ func New(o api.Options) (api.Runtime, error) {
 		if err != nil {
 			return nil, err
 		}
+		client.DetectIncomplete = o.CorrectTruncated
 		o.Model = client
 		r.cleanup = client.CloseIdleConnections
 	}

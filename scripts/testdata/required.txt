@@ -15,6 +15,11 @@ cmd/harness:TestCodeSessionTokens
 cmd/harness:TestCodeStalePartialApproval
 cmd/harness:TestCodeTruncated
 cmd/harness:TestCodeUnknownOutcome
+cmd/harness:TestCorrectionCLI
+cmd/harness:TestCorrectionInFlight
+cmd/harness:TestCorrectionLive
+cmd/harness:TestCorrectionRepair
+cmd/harness:TestCorrectionStops
 cmd/harness:TestGoTestDiagnostics
 cmd/harness:TestGoTestEvidence
 cmd/harness:TestGoTestIsolation
@@ -88,6 +93,7 @@ examples/embed:TestNoToolsSubscribeReplayAndClose
 examples/embed:TestToolAndPolicy
 examples/embed:TestToolAndPolicy/deny=false
 examples/embed:TestToolAndPolicy/deny=true
+examples/embed:TestToolCorrection
 examples/embed:TestTruncatedToolCall
 examples/replay:TestCrossStoreCompatibility
 examples/replay:TestCrossStoreCompatibility/batch-id
@@ -121,6 +127,7 @@ internal/agent:TestCommitBeforeDelivery/filter
 internal/agent:TestCommitBeforeDelivery/request/attempt-started
 internal/agent:TestCommitBeforeDelivery/request/dispatched
 internal/agent:TestCommitBeforeDelivery/request/response-started
+internal/agent:TestCorrectionTakeover
 internal/agent:TestDeadlineBeforeDispatch
 internal/agent:TestDiscoveryAndResultReference
 internal/agent:TestDrainAncestors

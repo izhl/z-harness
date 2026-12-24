@@ -286,6 +286,9 @@ func (w *workspace) executeRepair(ctx context.Context, name string, raw json.Raw
 
 func (w *workspace) repairReport(r *codeReport, v ports.ReplayView) repairState {
 	s := repairProgress(v.Messages)
+	if v.Correction != nil {
+		s.steps = v.Correction.Steps
+	}
 	r.Limits = fmt.Sprintf("%d steps, %d bytes/file, %s/test, %d bytes stdout, isolated copy, no network", repairSteps, fileLimit, testTimeout, stdoutLimit)
 	r.RuntimeStatus, r.Steps, r.Repair = v.Status, s.steps, s.phase
 	if files, err := w.project(); err != nil || s.revision != "" && files.revision() != s.revision {

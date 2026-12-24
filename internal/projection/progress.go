@@ -40,8 +40,16 @@ func (l *progressLog) record(s *State, seq ports.EventSeq, kind string, d event.
 				p.Code = "recorded"
 			}
 		}
+	case "request/failed":
+		if d.Code != event.CorrectionCode {
+			return
+		}
+		p.Code = event.CorrectionCode
 	case "turn/ended":
 		p.Status = d.Status
+		if s.Correction != nil && (d.Reason == event.ToolArgsTruncated || d.Reason == "budget_exceeded") {
+			p.Code = d.Reason
+		}
 	case "approval/resolved":
 		p.Code = d.Result
 	default:

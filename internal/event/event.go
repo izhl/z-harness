@@ -9,6 +9,11 @@ import (
 	"github.com/izhl/z-harness/api/ports"
 )
 
+const (
+	CorrectionCode    = "correct-truncated/v1"
+	ToolArgsTruncated = "TOOL_ARGS_TRUNCATED"
+)
+
 type Data struct {
 	TextKeep        int                   `json:"text_keep,omitempty"`
 	Review          *ports.BudgetReview   `json:"budget_review,omitempty"`

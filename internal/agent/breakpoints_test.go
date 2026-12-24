@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/izhl/z-harness/api/ports"
@@ -257,5 +261,61 @@ func TestRepairIdentityIgnoresLeaseAndTail(t *testing.T) {
 			t.Fatal(tokens, original)
 		}
 		original = tokens
+	}
+}
+
+func TestCorrectionTakeover(t *testing.T) {
+	var count atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		count.Add(1)
+		io.WriteString(w, `{"choices":[{"message":{"tool_calls":[{"function":{"arguments":"{"}}]},"finish_reason":"length"}],"usage":{"prompt_tokens":7,"completion_tokens":3}}`)
+	}))
+	defer server.Close()
+	cfg, store := setup(t, nil)
+	cfg.Model = nil
+	cfg.HTTP = &ports.HTTPOptions{Endpoint: server.URL + "/chat", Model: "local"}
+	cfg.CorrectTruncated = true
+	cfg.Tools = []ports.ToolSpec{{Definition: ports.ToolDefinition{Name: "read", Schema: json.RawMessage(`{"type":"object"}`)}, Version: "1", Class: ports.ReadOnly, Execute: func(context.Context, json.RawMessage) (string, error) {
+		t.Error("executed truncated tool")
+		return "", nil
+	}}}
+	cfg.Policy = func(context.Context, ports.TenantID, ports.SessionID, ports.ToolCall) error { return nil }
+	_, h := open(t, cfg)
+	if _, err := h.Inject(t.Context(), "cmd", ports.InboxEntry{Text: "ask"}); !errors.Is(err, ports.ErrToolArgsTruncated) || count.Load() != 2 {
+		t.Fatal(err, count.Load())
+	}
+	batches := groups(t, store)
+	for _, broken := range []bool{true, false} {
+		cfg.Log = cut(t, batches, "request/failed", func(events []ports.SessionEvent) []ports.SessionEvent {
+			if broken {
+				return events[:len(events)-1]
+			}
+			return events
+		})
+		r, err := agent.New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close(context.Background())
+		if broken {
+			if _, err := r.Resume(t.Context(), "t", "s"); !errors.Is(err, ports.ErrCorrupt) || count.Load() != 2 {
+				t.Fatal("accepted torn correction batch", err)
+			}
+			continue
+		}
+		before := view(t, r)
+		if before.ChargedTokens != 10 || before.Correction == nil || before.Correction.Steps != 1 || count.Load() != 2 {
+			t.Fatal("incorrect settlement at handoff")
+		}
+		if _, err := r.Resume(t.Context(), "t", "s"); !errors.Is(err, ports.ErrToolArgsTruncated) {
+			t.Fatal(err)
+		}
+		v := view(t, r)
+		if count.Load() != 3 || v.Status != ports.Failed || v.ChargedTokens != 20 || v.Correction == nil || v.Correction.Steps != 2 {
+			t.Fatal("reset correction after restart", v.Status, v.ChargedTokens, count.Load())
+		}
+		if _, err := r.Resume(t.Context(), "t", "s"); err != nil || count.Load() != 3 {
+			t.Fatal("redelivery after stop", err)
+		}
 	}
 }

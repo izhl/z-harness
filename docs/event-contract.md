@@ -32,9 +32,17 @@ The local configuration stores the initial prompt in `system/message-set`. The r
 | A tool call appears in the `length` frame or earlier, or a stream breaks partway through a tool argument fragment. | `TOOL_ARGS_TRUNCATED` | No tool is declared or dispatched, even if its arguments happen to be complete JSON. Usage from an unfinished stream is untrusted. |
 | A non-streaming response lacks a finish reason, an SSE stream reaches `[DONE]` without a finish reason, a finish reason arrives without `[DONE]`, or the stream breaks just after opening the tool array and before any call entry. | `response_incomplete` | The runtime withholds the non-streaming body. Streaming retains only the committed prefix. Without complete metering, the reservation supplies the estimated charge. |
 
-`request/failed`, `request/attempt-ended`, and `turn/ended` record the same reason. If any frames were visible, `assistant/message-interrupted` records the original prefix and reason. A failure receipt has an empty `Output`. Usage above the reservation still enters `needs_verification`. Resubmission with the same key returns the original receipt. Existing logs keep the reason recorded at the time. Replay never infers a historical classification from a missing raw response.
+When truncation ends the turn, `request/failed`, `request/attempt-ended`, and `turn/ended` record the same reason. If any frames were visible, `assistant/message-interrupted` records the original prefix and reason. A failure receipt has an empty `Output`. Usage above the reservation still enters `needs_verification`. Resubmission with the same key returns the original receipt. Existing logs keep the reason recorded at the time. Replay never infers a historical classification from a missing raw response.
 
 Transport interruptions during ordinary text delivery still follow the `transport` rules. Automatic retries are prohibited once any frame has been delivered. Exceeding the response byte limit retains `response_too_large`, and exceeding the input window retains `context_length_exceeded`.
+
+### Optional correction
+
+Set `api.Options.CorrectTruncated` for the native HTTP client with tools. Only a verified `length` response with an unfinished argument object or missing arguments on a started call qualifies. The public truncation error alone is insufficient. No custom adapter can opt in by returning that error. See the [external example test](../examples/embed/main_test.go).
+
+The batch contains `request/failed`, usage, settlement, `request/attempt-ended`, an interrupted anchor if frames were committed, and `step/ended`. The failure, optional anchor and step end carry `code=correct-truncated/v1`. The attempt keeps reason `TOOL_ARGS_TRUNCATED` and has no retry. Committed frames remain in progress. This anchor contributes no message to future requests. No call from this batch reaches approval. The next logical step alone has `Feedback.CorrectTruncated`. Admission can still fail before dispatch. A variance requires verification as usual.
+
+`ReplayView.Correction` records the discarded step and total started steps in the current or most recent turn. Only `turn/started` resets this state. A dispatched correction consumes the one request even after a transport failure or restart. See [upgrade and rollback](log-compatibility.md#tool-correction).
 
 ## Preflight rejection and stopping retries
 

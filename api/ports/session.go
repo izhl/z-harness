@@ -188,7 +188,14 @@ type ForkOrigin struct {
 	Guarded           bool      `json:"guarded,omitempty"`
 }
 
+// ToolCorrection 标记最近一轮已丢弃的截断步骤和该轮实际开始的总步数。
+type ToolCorrection struct {
+	DiscardedStep int `json:"discarded_step"`
+	Steps         int `json:"steps"`
+}
+
 type ReplayView struct {
+	Correction        *ToolCorrection              `json:"correction,omitempty"`
 	Fork              *ForkOrigin                  `json:"fork,omitempty"`
 	Context           ContextView                  `json:"context,omitzero"`
 	Inbox             []QueuedInput                `json:"inbox,omitempty"`

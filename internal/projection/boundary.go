@@ -82,7 +82,7 @@ func (s *State) checkGroup(batch ports.CommittedBatch) error {
 func (s *State) validateGroup(batch ports.CommittedBatch, writing bool) error {
 	invalid := errors.Join(ports.ErrManualRepair, ports.ErrCorrupt)
 	var accepted, envelope, frame, anchor, terminal, success, blocked, failed, policy, dispatched, began bool
-	var refusal, retry, closing bool
+	var refusal, retry, closing, correction bool
 	var attempt ports.AttemptID
 	var failure event.Data
 	var ledger ledgerCheck
@@ -99,6 +99,7 @@ func (s *State) validateGroup(batch ports.CommittedBatch, writing bool) error {
 			}
 			return nil
 		}
+		correction = correction || d.Code == event.CorrectionCode
 		if !ledger.observe(s, e.Type, d) {
 			return invalid
 		}
@@ -183,6 +184,9 @@ func (s *State) validateGroup(batch ports.CommittedBatch, writing bool) error {
 			anchor = true
 		}
 	}
+	if correction && !s.validCorrection(batch.Events) {
+		return invalid
+	}
 	if s.Canceled && (began || dispatched || retry) ||
 		(ledger.reserve != "") != began || (ledger.digest != "") != terminal || failed && success ||
 		retry && (failed || anchor || closing) || terminal && !success && !retry && !failed ||
@@ -207,6 +211,44 @@ func (s *State) validateGroup(batch ports.CommittedBatch, writing bool) error {
 		}
 	}
 	return nil
+}
+
+// A correction closes exactly one failed, settled attempt. The ordinary
+// ledger checks above still verify the usage, price and reservation.
+func (s *State) validCorrection(events []ports.EventEnvelope) bool {
+	if s.Canceled || !s.StepOpen || s.Correction != nil || !s.responseStarted ||
+		s.Logical == nil || len(s.Logical.Tools) == 0 || len(s.Calls) != 0 || s.Pending != nil {
+		return false
+	}
+	types := []string{"request/failed", "request/usage-recorded", "budget/settled", "request/attempt-ended"}
+	if s.Frames != 0 {
+		types = append(types, "assistant/message-interrupted")
+	}
+	types = append(types, "step/ended")
+	if len(events) != len(types) {
+		return false
+	}
+	for i, kind := range types {
+		var d event.Data
+		if events[i].Type != kind || json.Unmarshal(events[i].Payload, &d) != nil {
+			return false
+		}
+		want := event.Data{Attempt: s.Attempt, Reason: event.ToolArgsTruncated, Code: event.CorrectionCode}
+		switch kind {
+		case "request/usage-recorded", "budget/settled":
+			continue
+		case "request/attempt-ended":
+			want.Code, want.Elapsed = "", d.Elapsed
+		case "assistant/message-interrupted":
+			want.Result = s.Prefix
+		case "step/ended":
+			want = event.Data{Step: s.Step, Code: event.CorrectionCode}
+		}
+		if event.Digest(want) != event.Digest(d) {
+			return false
+		}
+	}
+	return true
 }
 
 // 新版预检拒绝和待对账异常必须与批前的领取、同批处置和终态相符。
