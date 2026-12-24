@@ -18,6 +18,12 @@ cmd/harness:TestCodeUnknownOutcome
 cmd/harness:TestGoTestDiagnostics
 cmd/harness:TestGoTestEvidence
 cmd/harness:TestGoTestIsolation
+cmd/harness:TestLiveApproval
+cmd/harness:TestLiveCancel
+cmd/harness:TestLiveDisconnect
+cmd/harness:TestLiveFailure
+cmd/harness:TestLiveRepair
+cmd/harness:TestLiveStream
 cmd/harness:TestRepairCLI
 cmd/harness:TestRepairHistory
 cmd/harness:TestRepairProject
@@ -28,6 +34,7 @@ examples/embed:TestDispatchFailure/retry-on-resume
 examples/embed:TestDispatchFailure/single-attempt
 examples/embed:TestExternalBatchCursor
 examples/embed:TestExternalHistory
+examples/embed:TestExternalLive
 examples/embed:TestExternalMeter
 examples/embed:TestExternalMeter/legacy-broken
 examples/embed:TestExternalMeter/legacy-denied

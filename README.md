@@ -79,6 +79,8 @@ Use HTTPS for remote endpoints. Check that you may share the session history and
 
 ## Work on local files
 
+For [live output and console controls](docs/live.md), add `--live` to `run` or `code` and pass `--prompt`. Read progress on stderr, steer a running turn, queue follow-ups, or recover visible events with `replay --after SEQ`.
+
 Use [`harness code`](docs/coding.md) to opt into a workspace session. The model can read eligible files in the chosen directory. Review each proposed edit, write and `gofmt -d` check before approving it. The guide shows how to inspect pending calls, reject or cancel work, [set a session token budget](docs/coding.md#session-token-budget) and [verify interrupted writes](docs/coding.md#unknown-writes). The regular `run` command keeps local tools disabled.
 
 On macOS, [`harness code --go-test`](docs/coding.md#repair-a-go-package) lets the model diagnose a failing test, propose a source edit and request the same tests again. Review the entire package first. Every test run executes code in a temporary sandbox and needs its own approval, as does each edit. This mode supports a single standard-library-only package and is off by default.

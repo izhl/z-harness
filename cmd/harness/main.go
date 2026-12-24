@@ -1,4 +1,4 @@
-// Command harness 提供单机命令行入口。所有输出均为单行 JSON。
+// Command harness 提供单机命令行入口。标准输出为单行 JSON。
 package main
 
 import (
@@ -27,13 +27,17 @@ harness code --workspace DIR --dir STATE --session ID --endpoint URL --model NAM
   [--action start|pending|approve|reject|cancel|resume|verify] [--prompt TEXT] [--token ID]
   [--go-test] [--token-budget N --byte-upper-bound] [--conclusion RESULT --evidence ID]
 harness resume --session ID (--offline | --endpoint URL --model NAME) [--prompt TEXT]
-harness replay --session ID
+harness replay --session ID [--after SEQ]
+run, code and resume: --live enables SSE and interactive commands on stdin (progress on stderr).
+resume and code --action resume: --after SEQ selects a progress suffix.
 harness fork --session ID --through SEQ [--command ID] [--offline | --endpoint URL --model NAME]
-所有命令支持 --dir，默认 .z-harness。run 省略 --prompt 时从标准输入读取。
+所有命令支持 --dir，默认 .z-harness。非交互 run 省略 --prompt 时从标准输入读取。
 resume 恢复时须使用同一模型配置，省略 --prompt 仅恢复并读取当前状态。
 Ctrl+C 请求取消本轮并关闭运行时。replay 仅解密读取，不能传模型参数。`
 
 type codeOptions struct {
+	live                                           *console
+	after                                          *ports.EventSeq
 	workspace, action, token, conclusion, evidence string
 	tokenBudget                                    int64
 	byteUpperBound                                 bool
@@ -96,6 +100,17 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 	offline := fs.Bool("offline", false, "使用确定性离线回显")
 	endpoint := fs.String("endpoint", "", "Chat Completions 完整 URL")
 	model := fs.String("model", "", "端点上的模型名")
+	live := fs.Bool("live", false, "Show committed SSE frames and read controls from stdin")
+	var after *ports.EventSeq
+	fs.Func("after", "Read progress after this sequence on replay or resume", func(raw string) error {
+		n, e := strconv.ParseUint(raw, 10, 64)
+		if e != nil || after != nil {
+			return ports.ErrInvalidCursor
+		}
+		v := ports.EventSeq(n)
+		after = &v
+		return nil
+	})
 	stream := fs.Bool("stream", false, "接收 SSE 并校验完整终态")
 	key := fs.Bool("use-env-key", false, "派发时读取 Z_HARNESS_API_KEY")
 	if err = fs.Parse(args[1:]); err != nil {
@@ -103,6 +118,15 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 	}
 	if fs.NArg() != 0 || *dir == "" {
 		return ports.ErrConfig
+	}
+	if after != nil && (mode != "replay" && mode != "resume" && !(mode == "code" && coding.action == "resume") || *text != "" || *command != "") {
+		return ports.ErrConfig
+	}
+	if *live {
+		if mode != "run" && mode != "resume" && mode != "code" || mode == "run" && *text == "" || mode == "code" && coding.action != "start" && coding.action != "resume" {
+			return ports.ErrConfig
+		}
+		*stream = true
 	}
 	if parent != "" {
 		if *id != "" {
@@ -158,6 +182,11 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 	} else if *key || *endpoint != "" || *model != "" || *stream {
 		return ports.ErrConfig
 	}
+	if *live {
+		coding.live = newConsole(in, os.Stderr, ports.SessionID(*id))
+		cfg.Observer = coding.live
+	}
+	coding.after = after
 	if mode == "code" {
 		if cfg.HTTP == nil || *command != "" {
 			return ports.ErrConfig
@@ -195,12 +224,42 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 			ports.CommandReceipt
 		}{receipt.ChildSessionID, receipt})
 	}
+	if after != nil {
+		if mode == "replay" {
+			return writeProgress(ctx, rt, session, *after, out)
+		}
+		if err = checkCursor(ctx, rt, session, *after); err != nil {
+			return err
+		}
+	}
 	if mode == "replay" {
 		view, err := rt.Replay(ctx, cfg.TenantID, session)
 		if err != nil {
 			return err
 		}
 		return enc.Encode(view)
+	}
+	if *live {
+		if *command == "" {
+			*command = rand.Text()
+		}
+		receipt, runErr := coding.live.drive(ctx, rt, mode == "resume", ports.CommandID(*command), *text, after)
+		receipt.Output = consoleText(receipt.Output)
+		if receipt.ID == "" {
+			view, e := rt.Replay(context.Background(), "local", session)
+			if e != nil {
+				return errors.Join(runErr, e)
+			}
+			return errors.Join(runErr, enc.Encode(struct {
+				Session ports.SessionID `json:"session_id"`
+				Status  ports.Status    `json:"status"`
+				LastSeq ports.EventSeq  `json:"last_seq"`
+			}{session, view.Status, view.LastSeq}))
+		}
+		return errors.Join(runErr, enc.Encode(struct {
+			Session ports.SessionID `json:"session_id"`
+			ports.CommandReceipt
+		}{session, receipt}))
 	}
 	var h api.AgentHandle
 	if mode == "resume" {
@@ -210,6 +269,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 	}
 	if err != nil {
 		return err
+	}
+	if after != nil {
+		return writeProgress(ctx, rt, session, *after, out)
 	}
 	if *text == "" {
 		view, err := rt.Replay(ctx, cfg.TenantID, session)

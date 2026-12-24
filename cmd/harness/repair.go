@@ -96,8 +96,13 @@ func repairProgress(messages []ports.Message) repairState {
 	for _, m := range messages {
 		switch m.Role {
 		case "user":
+			// Steering can refine the request but never replace the
+			// reviewed snapshot or reset the repair state machine.
+			if s.revision != "" {
+				continue
+			}
 			header, _, ok := strings.Cut(m.Content, "\n")
-			if !ok || s.revision != "" || !strings.HasPrefix(header, revisionPrefix) {
+			if !ok || !strings.HasPrefix(header, revisionPrefix) {
 				s.phase = "unverified"
 				return s
 			}

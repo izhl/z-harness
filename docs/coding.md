@@ -4,6 +4,8 @@
 
 Only `harness code` registers workspace tools. Starting a session lets the model **read eligible files without another prompt**. File contents, tool results and session history can reach the selected endpoint. Choose a small, trusted, disposable directory free of secrets. Keep the state directory private and outside the workspace. Protect the JSON output too.
 
+For interactive review, steering and cancellation, see [Live CLI sessions](live.md). The examples below use separate invocations.
+
 ## Try a change
 
 Use macOS or Linux, a trusted Go installation with `gofmt` on an absolute PATH outside the workspace, and a Chat Completions endpoint that supports tool calls. After [building the CLI](../README.md#try-it-locally), try this example with a running local endpoint.
@@ -114,7 +116,7 @@ If you cannot establish the outcome, use `--conclusion inconclusive` with an evi
 - `read` accepts a relative slash-separated path of up to 512 bytes. The tools reject hidden components, traversal, symlinks, multiply linked files, non-regular files and text containing NUL or invalid UTF-8. Files and replacements are limited to 32 KiB. Parent directories must exist.
 - `edit` replaces one unique literal occurrence. `write` replaces the entire file or creates it exclusively with revision `missing`. Existing files require the exact revision from `read`, which covers the workspace, path, file identity and contents. Read again after a change before proposing another operation on that file.
 - `check` only runs `gofmt -d` on the verified contents of a `.go` file. The CLI rechecks the workspace and formatter identities before launch. It supplies fixed arguments and a minimal environment, without a shell. It returns the exit code and up to 16 KiB of combined output. The tool timeout is five seconds. Cancellation terminates the formatter. Local filesystem calls can take longer to return.
-- An advisory directory lock excludes other coding invocations using the same workspace root during each invocation. The CLI releases the lock while waiting for your next command. It rechecks the revision on the open descriptor before writing in place. Writes can be partial after interruption. There is no filesystem transaction or rollback. Keep other writers, overlapping workspace roots, special mounts and changes to directory structure or tool installations out of the workspace during use.
+- An advisory directory lock excludes other coding invocations using the same workspace root during each invocation. The CLI releases the lock on exit. A live console holds it even while waiting for approval. It rechecks the revision on the open descriptor before writing in place. Writes can be partial after interruption. There is no filesystem transaction or rollback. Keep other writers, overlapping workspace roots, special mounts and changes to directory structure or tool installations out of the workspace during use.
 
 ## Reproduce the checks
 

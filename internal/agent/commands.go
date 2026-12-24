@@ -57,16 +57,9 @@ func (h *handle) Inject(ctx context.Context, id ports.CommandID, entry ports.Inb
 	if err := h.checkForkRead(ctx); err != nil {
 		return zero, err
 	}
-	if !validText(entry.Text, 1<<20) || (entry.Mode != "" && entry.Mode != ports.Steering && entry.Mode != ports.FollowUp) ||
-		entry.Summarizable && (!h.r.cfg.Context.TextSummaries || entry.Mode == ports.Steering) {
-		return zero, ports.ErrInvalidCommand
-	}
-	if f := h.r.cfg.FilterInput; f != nil {
-		text, err := f(ctx, entry.Text)
-		if err != nil || !validText(text, 1<<20) {
-			return zero, ports.ErrDenied
-		}
-		entry.Text = text
+	entry, err = h.r.filterEntry(ctx, entry)
+	if err != nil {
+		return zero, err
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -227,4 +220,19 @@ func (r *runtime) SubmitControl(ctx context.Context, c ports.ControlCommand) (re
 	// 持久决议与执行分离，不能让慢工具阻塞晚到审计和其他会话。
 	defer func() { err = errors.Join(err, next.Dispose(context.Background())) }()
 	return receipt, next.resumeApproval(context.WithoutCancel(ctx))
+}
+
+func (r *runtime) filterEntry(ctx context.Context, entry ports.InboxEntry) (ports.InboxEntry, error) {
+	if !validText(entry.Text, 1<<20) || (entry.Mode != "" && entry.Mode != ports.Steering && entry.Mode != ports.FollowUp) ||
+		entry.Summarizable && (!r.cfg.Context.TextSummaries || entry.Mode == ports.Steering) {
+		return entry, ports.ErrInvalidCommand
+	}
+	if f := r.cfg.FilterInput; f != nil {
+		text, err := f(ctx, entry.Text)
+		if err != nil || !validText(text, 1<<20) {
+			return entry, ports.ErrDenied
+		}
+		entry.Text = text
+	}
+	return entry, nil
 }

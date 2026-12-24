@@ -110,15 +110,7 @@ func (r *runtime) controlHandoff(ctx context.Context, c ports.ControlCommand, su
 
 // 旧审批完成时，原轮次可能仍执行中。通过当前写者追加审计，不竞争第二份租约。
 func (r *runtime) auditActive(ctx context.Context, c ports.ControlCommand, subject, digest string) (ports.CommandReceipt, bool, error) {
-	r.mu.Lock()
-	var owner *handle
-	for h := range r.handles {
-		if !h.closed() && h.s.SessionID == c.SessionID {
-			owner = h
-			break
-		}
-	}
-	r.mu.Unlock()
+	owner := r.owner(c.SessionID)
 	if owner == nil {
 		return ports.CommandReceipt{}, false, nil
 	}
