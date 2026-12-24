@@ -36,16 +36,17 @@ type partialCall struct {
 }
 
 type assembly struct {
-	id       string
-	delta    func(string) error
-	reported bool
-	sinkErr  error
-	finish   string
-	text     strings.Builder
-	hasTool  bool
-	calls    map[int]*partialCall
-	usage    ports.Usage
-	hasUsage bool
+	detectIncomplete bool
+	id               string
+	delta            func(string) error
+	reported         bool
+	sinkErr          error
+	finish           string
+	text             strings.Builder
+	hasTool          bool
+	calls            map[int]*partialCall
+	usage            ports.Usage
+	hasUsage         bool
 }
 
 func decode(r io.Reader, stream bool) (ports.ModelResponse, error) {
@@ -53,7 +54,12 @@ func decode(r io.Reader, stream bool) (ports.ModelResponse, error) {
 }
 
 func decodeWithSink(r io.Reader, stream bool, delta func(string) error) (ports.ModelResponse, error) {
-	a := assembly{calls: make(map[int]*partialCall), delta: delta}
+	a := assembly{delta: delta}
+	return a.decode(r, stream)
+}
+
+func (a *assembly) decode(r io.Reader, stream bool) (ports.ModelResponse, error) {
+	a.calls = make(map[int]*partialCall)
 	if stream {
 		if err := a.readStream(r); err != nil {
 			return ports.ModelResponse{}, err
@@ -233,7 +239,7 @@ func (a *assembly) consume(data []byte, stream bool) error {
 	}
 	// 截断内容不能发布。流仍须通过唯一终态、可选计量尾帧及 DONE 检查。
 	a.finish = ch.Finish
-	// length 帧本身可能首次出现工具，只记存在性，不拼接或执行截断参数。
+	// length 帧本身可能首次出现工具。仅用于判断是否未完成，不发布调用。
 	a.hasTool = a.hasTool || len(msg.ToolCalls) != 0 || !absent(msg.LegacyCall)
 	if msg.Refusal != "" || !absent(msg.LegacyCall) {
 		if a.finish == "" {
@@ -243,9 +249,30 @@ func (a *assembly) consume(data []byte, stream bool) error {
 		return nil
 	}
 	if a.finish == "length" {
+		// Preserve the original failure and metering even for malformed terminal calls.
+		if a.detectIncomplete {
+			a.sinkErr = a.collect(msg.ToolCalls, stream)
+		}
 		return nil
 	}
-	for i, tc := range msg.ToolCalls {
+	if err := a.collect(msg.ToolCalls, stream); err != nil {
+		return err
+	}
+	if a.delta == nil {
+		a.text.WriteString(msg.Content)
+	} else if msg.Content != "" || (!a.reported && len(msg.ToolCalls) > 0) {
+		// 本地拒绝后不再交付。仅在已收终态时继续核验受限的计量尾帧。
+		a.sinkErr = a.delta(msg.Content)
+		if a.sinkErr != nil && a.finish == "" {
+			return a.sinkErr
+		}
+		a.reported = true
+	}
+	return nil
+}
+
+func (a *assembly) collect(calls []call, stream bool) error {
+	for i, tc := range calls {
 		if stream {
 			if tc.Index == nil || *tc.Index < 0 {
 				return ports.ErrModelProtocol
@@ -267,17 +294,35 @@ func (a *assembly) consume(data []byte, stream bool) error {
 		entry.name.WriteString(tc.Function.Name)
 		entry.args.WriteString(tc.Function.Arguments)
 	}
-	if a.delta == nil {
-		a.text.WriteString(msg.Content)
-	} else if msg.Content != "" || (!a.reported && len(msg.ToolCalls) > 0) {
-		// 本地拒绝后不再交付。仅在已收终态时继续核验受限的计量尾帧。
-		a.sinkErr = a.delta(msg.Content)
-		if a.sinkErr != nil && a.finish == "" {
-			return a.sinkErr
-		}
-		a.reported = true
-	}
 	return nil
+}
+
+// A length signal alone cannot distinguish a complete batch from a cut
+// argument. Check for an unfinished object without repairing or exposing it.
+// An early syntax error or a complete non-object is not a partial argument.
+func (a *assembly) incomplete() bool {
+	partial := false
+	for _, tc := range a.calls {
+		args := strings.TrimSpace(tc.args.String())
+		if args == "" {
+			if tc.id.Len() == 0 && tc.name.Len() == 0 && !tc.isFunction {
+				return false
+			}
+			partial = true
+			continue
+		}
+		if args[0] != '{' {
+			return false
+		}
+		var raw json.RawMessage
+		err := json.NewDecoder(strings.NewReader(args)).Decode(&raw)
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			partial = true
+		} else if err != nil || len(raw) != len(args) {
+			return false
+		}
+	}
+	return partial
 }
 
 func absent(v json.RawMessage) bool { return len(v) == 0 || string(v) == "null" }
@@ -291,6 +336,9 @@ func (a *assembly) result() (ports.ModelResponse, error) {
 	usageOnly := ports.ModelResponse{Usage: a.usage}
 	if a.finish == "length" {
 		if a.hasTool {
+			if a.detectIncomplete && a.sinkErr == nil && a.incomplete() {
+				usageOnly.FinishReason = "length"
+			}
 			return usageOnly, ports.ErrToolArgsTruncated
 		}
 		return usageOnly, ports.ErrModelOutputLimit

@@ -19,6 +19,8 @@ session --live --prompt 'Read demo.go and propose changing count to 2.'
 
 Without `--live`, `--stream` continues to select the wire protocol alone. Plain `run` still accepts its prompt on stdin. Live starts require `--prompt`. Use the same endpoint, model, streaming setting, credential option, workspace, budget and test mode on subsequent invocations.
 
+Add [`--correct-truncated`](coding.md#incomplete-tool-calls) to a new coding session and keep it on recovery. Progress shows `request/failed` with code `correct-truncated/v1` when a batch is discarded. Committed text remains visible by cursor, but the correction omits that interrupted prefix. A steering instruction stays in the current turn. A follow-up gets a new allowance after natural completion. A second truncation ends the turn with `TOOL_ARGS_TRUNCATED`.
+
 ## Give instructions
 
 Type one command per line. Wait for a `queued` event before relying on an input surviving restart.

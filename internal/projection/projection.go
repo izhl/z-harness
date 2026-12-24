@@ -317,6 +317,7 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 			return ports.ErrCorrupt
 		}
 		s.Turn, s.Status, s.Step = d.Command, ports.Running, 0
+		s.Correction = nil
 		s.history.turnStart, s.history.material, s.history.answered = len(s.Messages), false, false
 		s.inputAccepted, s.inputClaimed, s.Continue = false, false, false
 		s.ActiveNS, s.TurnTokens, s.Canceled = 0, 0, false
@@ -336,12 +337,19 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 			return ports.ErrCorrupt
 		}
 		s.Step, s.StepOpen, s.Continue = d.Step, true, false
+		if s.Correction != nil {
+			s.Correction.Steps = d.Step
+		}
 		s.Proposal = ContextProposal{}
 		s.envelopeRecorded = false
 		s.Attempts, s.Prefix, s.Frames, s.Anchor, s.Retry, s.Logical, s.Feedback = 0, "", 0, false, false, nil, nil
 	case "step/ended":
 		if !s.StepOpen || d.Step != s.Step || len(s.Calls) > 0 || s.Attempt != "" || s.Reservation != 0 {
 			return ports.ErrCorrupt
+		}
+		if d.Code == event.CorrectionCode {
+			s.Correction = &ports.ToolCorrection{DiscardedStep: s.Step, Steps: s.Step}
+			s.Continue = true
 		}
 		s.StepOpen = false
 		s.Proposal.Through = seq
@@ -412,7 +420,8 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 			return ports.ErrCorrupt
 		}
 		s.Anchor = true
-		if s.Prefix != "" {
+		// 已展示的帧仍可续读，纠正请求及工具历史不继承残片。
+		if s.Prefix != "" && d.Code != event.CorrectionCode {
 			s.addMessage(ports.Message{Role: "assistant", Content: s.Prefix}, seq)
 		}
 	case "developer/message-added":
@@ -448,7 +457,9 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 			return ports.ErrCorrupt
 		}
 		s.history.evidence = d.View
-		if event.Digest(s.Feedback) != event.Digest(d.Logical.Feedback) {
+		correcting := s.Correction != nil && s.Correction.DiscardedStep+1 == s.Step
+		if correcting != (s.Feedback != nil && s.Feedback.CorrectTruncated) ||
+			event.Digest(s.Feedback) != event.Digest(d.Logical.Feedback) {
 			return ports.ErrCorrupt
 		}
 		s.envelopeRecorded = true

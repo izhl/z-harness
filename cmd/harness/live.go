@@ -82,7 +82,7 @@ func (c *console) Observe(o ports.Observation) {
 		return
 	}
 	switch o.Type {
-	case "turn/started", "turn/ended", "turn/paused", "turn/resumed", "approval/resolved", "command/accepted", "assistant/frame-committed", "tool/dispatch-recorded", "tool/result-committed":
+	case "turn/started", "request/failed", "turn/ended", "turn/paused", "turn/resumed", "approval/resolved", "command/accepted", "assistant/frame-committed", "tool/dispatch-recorded", "tool/result-committed":
 	default:
 		return
 	}

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added [`harness code --correct-truncated`](docs/coding.md#incomplete-tool-calls) and `api.Options.CorrectTruncated`. For a confirmed output limit with unfinished tool arguments, the native HTTP client can request one fresh proposal per turn. The discarded batch consumes its own step and usage. The default remains off.
+
 - Custom models can implement [MeteredModel](docs/event-contract.md#adapter-meter) to report usage independently for failed attempts after verifying the terminal state. Existing adapters retain their settlement rules. For incomplete responses, the runtime still estimates charges from the reservation.
 - External logs now support [optional conditional takeover and prefix verification](docs/event-contract.md#external-storage). Catching up from a cursor inside a batch no longer repeatedly scans the log from the beginning. With durable proof of the prefix, the runtime delivers events by page and still checks both original committed batches before dispatch.
 - Added optional [cross-turn text summaries](docs/context.md#text-summaries). While a session is idle, the host can summarize consecutive older exchanges, update the summary as the session grows, or withdraw it. The runtime preserves the original history, recent messages, and user corrections. It records metering evidence separately for each accepted summary. The feature is off by default and makes no additional model calls.

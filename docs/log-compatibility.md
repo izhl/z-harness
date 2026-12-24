@@ -13,6 +13,10 @@ go test -count=1 -race ./api/ports ./internal/sessionlog/jsonl ./examples/replay
 
 The [example](../examples/replay/main.go) creates a session in a temporary directory. The sample model requests a color lookup. After checking tool registration, authorization, and arguments, the runtime invokes a read-only tool once. The model then answers using the result. Two fresh runtimes, each configured without a model or tools, call `Replay` once apiece. The program verifies that the projections match exactly, the runtime sent two model requests, and the tool ran once. On success, the JSON output has `status` set to `completed`, `receipts.lookup.output` set to “样本 A 是蓝色。” (“Sample A is blue.”), and `charged_tokens` set to 30. The example removes the temporary data and keys on exit.
 
+## Tool correction
+
+Disabled sessions retain their existing binding and encoding. Older logs resume with the flag off. Enabling correction adds `correct-truncated/v1` to the session configuration digest. Keep that setting through handoffs. The [takeover test](../internal/agent/breakpoints_test.go) verifies both a settled batch and one missing its step end. Replay rejects an incomplete correction batch. Restart after settlement can enter the separately budgeted next step. Do not use an older reader on these sessions. To roll back, keep a compatible binary for enabled histories and use a fresh session or restore a complete pre-upgrade backup for the old binary.
+
 ## Fixed compatibility fixture
 
 The [format 1 fixture](../examples/replay/testdata/v1.json) comes from running the synthetic task above against a clean source archive of commit `df7c914f2a65f4c899c188cf63084ae4acd14fcb`. The original runtime produced the final projection, and the original reader exported all committed batches in decrypted form. The fixture contains 15 batches and 38 events, including one read-only tool round trip and usage for two model requests. Its SHA-256 digest is `9bb543233df2d6b68b150200337a3e3171e8a971d45dbd0946f2adc62a62d56a`. The fixture exposes every synthetic payload. Never export real sessions into the examples directory.

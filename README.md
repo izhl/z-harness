@@ -83,6 +83,8 @@ For [live output and console controls](docs/live.md), add `--live` to `run` or `
 
 Use [`harness code`](docs/coding.md) to opt into a workspace session. The model can read eligible files in the chosen directory. Review each proposed edit, write and `gofmt -d` check before approving it. The guide shows how to inspect pending calls, reject or cancel work, [set a session token budget](docs/coding.md#session-token-budget) and [verify interrupted writes](docs/coding.md#unknown-writes). The regular `run` command keeps local tools disabled.
 
+Add [`--correct-truncated`](docs/coding.md#incomplete-tool-calls) to `harness code` to allow one extra model step per turn when an output limit cuts off tool arguments. The CLI discards the whole batch. Review any replacement proposal separately. Repeat the flag on approval and resume.
+
 On macOS, [`harness code --go-test`](docs/coding.md#repair-a-go-package) lets the model diagnose a failing test, propose a source edit and request the same tests again. Review the entire package first. Every test run executes code in a temporary sandbox and needs its own approval, as does each edit. This mode supports a single standard-library-only package and is off by default.
 
 ## Build and extract the module independently

@@ -13,6 +13,11 @@ go test -count=1 -race ./api/ports ./internal/sessionlog/jsonl ./examples/replay
 
 [示例](../../examples/replay/main.go)在临时目录新建会话。内置样例模型先请求查询颜色，经过注册、授权和参数校验后调用一次只读工具，再根据工具结果回答。两个新运行时都不配置模型和工具，各自执行一次 `Replay`。程序检查两份投影完全相同、模型发送两次、工具执行一次。成功时输出 JSON，其中 `status` 为 `completed`，`receipts.lookup.output` 为“样本 A 是蓝色。”，`charged_tokens` 为 30。示例结束会清理临时数据和密钥。
 
+<a id="tool-correction"></a>
+## 工具参数纠正
+
+关闭时保留原配置绑定和编码。旧会话继续关闭开关。启用时将 `correct-truncated/v1` 纳入会话配置摘要，交接后须保持一致。[接管测试](../../internal/agent/breakpoints_test.go)验证已结算的完整批次可进入单独预检的下一步，缺少步骤结束的纠正批次会被拒绝。回退时保留兼容版本读取已启用的会话，旧版本使用新会话或恢复升级前的完整备份。
+
 ## 固定兼容样本
 
 [格式 1 样本](../../examples/replay/testdata/v1.json)由提交 `df7c914f2a65f4c899c188cf63084ae4acd14fcb` 的干净源码归档执行上述合成任务生成。生成时以旧运行时取得最终投影，通过旧读取器导出全部已解密的提交批次。样本共 15 批、38 个事件，含一次只读工具往返及两次模型用量。文件的 SHA-256 为 `9bb543233df2d6b68b150200337a3e3171e8a971d45dbd0946f2adc62a62d56a`。此样本公开全部合成载荷，禁止将真实会话导出到示例目录。

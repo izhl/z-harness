@@ -334,3 +334,86 @@ func TestCancelRunningModel(t *testing.T) {
 		t.Fatalf("未持久化取消状态 %+v %v", view, err)
 	}
 }
+
+// Exercise the opt-in through public packages, including a prior tool result
+// that must survive correction without another execution.
+func TestToolCorrection(t *testing.T) {
+	const partial = `{"choices":[{"message":{"tool_calls":[{"function":{"arguments":"{"}}]},"finish_reason":"length"}],"usage":{"prompt_tokens":6,"completion_tokens":4}}`
+	for _, mode := range []string{"after_tool", "steps", "cost", "bytes", "deadline", "provider", "variance"} {
+		ctx := testContext(t)
+		var requests, calls atomic.Int32
+		opts := options(t.TempDir(), testServer(t, func(w http.ResponseWriter, r *http.Request) {
+			n := requests.Add(1)
+			if mode == "after_tool" && n != 2 {
+				localModel(w, r)
+				return
+			}
+			if mode == "provider" && n == 2 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			fmt.Fprint(w, partial)
+		}))
+		opts.CorrectTruncated = true
+		opts.Price = ports.Price{OutputMicros: 2, Currency: "USD", Source: "fixture"}
+		opts.MaxTokens = 8
+		opts.Tools[0].Execute = func(context.Context, json.RawMessage) (string, error) { calls.Add(1); return "three", nil }
+		switch mode {
+		case "deadline":
+			opts.MaxTurnDuration = time.Second
+			opts.Discover = func(ctx context.Context, _ ports.TenantID, _ ports.SessionID, step int, _ []ports.ToolDefinition) ([]string, error) {
+				if step == 2 {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				return []string{"count_books"}, nil
+			}
+		case "steps":
+			opts.MaxSteps = 1
+		case "cost":
+			opts.MaxCostMicros = 16
+			opts.Window = ports.Window{MaxBytes: 4096, ByteUpperBound: true}
+		case "bytes":
+			opts.Window = ports.Window{MaxBytes: 450}
+		case "variance":
+			opts.MaxTokens = 3
+		}
+		rt := openRuntime(t, opts)
+		h := create(t, ctx, rt)
+		entry := ports.InboxEntry{Text: "count"}
+		receipt, err := h.Inject(ctx, "count", entry)
+		view, replayErr := rt.Replay(ctx, session.TenantID, session.SessionID)
+		if replayErr != nil || view.Pending != nil {
+			t.Fatal(mode, replayErr)
+		}
+		switch mode {
+		case "after_tool":
+			if err != nil || receipt.Output != "three" || view.ChargedTokens != 58 || view.CostMicros != 36 ||
+				view.Correction == nil || view.Correction.DiscardedStep != 2 || view.Correction.Steps != 3 ||
+				calls.Load() != 1 || requests.Load() != 3 {
+				t.Fatal(mode, err, view.Status, view.ChargedTokens, view.CostMicros)
+			}
+			again, err := h.Inject(ctx, "count", entry)
+			if err != nil || again != receipt || requests.Load() != 3 || calls.Load() != 1 {
+				t.Fatal("repeated effect", err)
+			}
+		case "provider":
+			var status *ports.ModelHTTPError
+			if !errors.As(err, &status) || status.StatusCode != 503 || requests.Load() != 2 || view.EstimatedAttempts != 1 {
+				t.Fatal("retried correction", err, requests.Load())
+			}
+		case "variance":
+			if view.Status != ports.NeedsVerification || view.Correction != nil || requests.Load() != 1 {
+				t.Fatal(mode, view.Status, err)
+			}
+		default:
+			want := ports.ErrLimit
+			if mode == "bytes" {
+				want = ports.ErrModelTooLarge
+			}
+			if !errors.Is(err, want) || receipt.Status != ports.Failed || view.ChargedTokens != 10 || view.CostMicros != 8 || requests.Load() != 1 || calls.Load() != 0 {
+				t.Fatal(mode, err, view.Status, view.ChargedTokens, requests.Load())
+			}
+		}
+	}
+}

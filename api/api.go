@@ -33,6 +33,7 @@ type Options struct {
 	BufferBytes                  int
 	MaxTurnDuration              time.Duration
 	MaxAttempts                  int
+	CorrectTruncated             bool // 允许原生 HTTP 模型在工具参数达限时每轮重新生成一次。
 	RetryUnknown                 bool // 仅在明确允许再次承担未知计费时，重试已授权但尚未收到响应的请求。
 	RetryDelay                   time.Duration
 	MaxTurnTokens, MaxCostMicros int64 // 显式额度要求可证明的输入上界。Price 须适用于主、备两条路由。

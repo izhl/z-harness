@@ -99,6 +99,9 @@ func extension(o api.Options) string {
 	if primary || fallback {
 		fields = append(fields, "terminal-usage/v1", primary, fallback)
 	}
+	if o.CorrectTruncated {
+		fields = append(fields, event.CorrectionCode)
+	}
 	return event.Digest(fields)
 }
 
@@ -122,7 +125,7 @@ func (r *runtime) compatible(s *projection.State) bool {
 		o := &r.cfg
 		_, metered := o.Model.(ports.MeteredModel)
 		_, meteredFailover := o.Failover.(ports.MeteredModel)
-		if metered || meteredFailover || o.Window.Enabled() || o.FailoverWindow.Enabled() || o.Context != (ports.ContextOptions{}) || o.AuthorizeContext != nil {
+		if o.CorrectTruncated || metered || meteredFailover || o.Window.Enabled() || o.FailoverWindow.Enabled() || o.Context != (ports.ContextOptions{}) || o.AuthorizeContext != nil {
 			return false
 		}
 		return s.Binding == r.legacy || s.Binding == r.binding

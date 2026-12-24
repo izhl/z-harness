@@ -32,9 +32,17 @@
 | `length` 终帧或此前已出现工具调用，或流在工具参数片段中断 | `TOOL_ARGS_TRUNCATED` | 不声明、不派发工具，即使参数恰好是完整 JSON。未闭合的流不采信用量 |
 | 普通响应未给出结束原因，SSE 收到 `[DONE]` 但没有结束原因，已收到结束原因却缺少 `[DONE]`，或工具数组刚打开即中断且尚无调用项 | `response_incomplete` | 普通响应不交付正文。流式只保留已提交前缀。缺少完整计量时按预留估扣 |
 
-`request/failed`、`request/attempt-ended` 和 `turn/ended` 记录同一原因。已有可见帧时，`assistant/message-interrupted` 记录原前缀和原因。失败回执的 `Output` 为空，超预留仍进入 `needs_verification`。同键重投返回原回执。已有日志沿用当时记录的原因，不根据缺失的原始响应推断历史分类。
+截断导致本轮结束时，`request/failed`、`request/attempt-ended` 和 `turn/ended` 记录同一原因。已有可见帧时，`assistant/message-interrupted` 记录原前缀和原因。失败回执的 `Output` 为空，超预留仍进入 `needs_verification`。同键重投返回原回执。已有日志沿用当时记录的原因，不根据缺失的原始响应推断历史分类。
 
 普通文本传输中断仍走 `transport` 规则，已有交付帧时禁止自动重试。响应字节超限沿用 `response_too_large`，输入超窗沿用 `context_length_exceeded`。
+
+### 工具参数纠正
+
+原生 HTTP 客户端可通过 `api.Options.CorrectTruncated` 启用。仅当本步提供了工具、确认 `length` 终态，且存在已开始但缺少参数或参数对象未写完的调用时才允许纠正。自定义适配器返回截断错误无法触发。SSE 还须收到 `[DONE]`。
+
+失败、用量、结算、尝试结束、可选的中断锚点与步骤结束同批提交。失败、中断锚点和步骤结束使用 `code=correct-truncated/v1`。原尝试保留 `TOOL_ARGS_TRUNCATED`，不重试、不声明工具。已提交文本帧仍可续读，纠正时不把中断前缀加入消息历史。仅下一逻辑步设置 `Feedback.CorrectTruncated`，照常预检和计量，超预留仍需核验。
+
+`ReplayView.Correction` 记录最近一轮丢弃的步骤和已开始的总步数，仅新轮开始时清空。纠正请求一旦派发，传输失败或重启也不会自动重发。[升级与回退](log-compatibility.md#tool-correction)沿用会话配置绑定。
 
 ## 预检拒绝与重试停止
 

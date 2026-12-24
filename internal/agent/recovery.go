@@ -144,6 +144,11 @@ func (h *handle) closeTurn(ctx context.Context, status ports.Status, recovering 
 		status = ports.Canceled
 	}
 	continuable := h.declined == nil && (h.failure == "interrupted" || h.failure == "not_dispatched" || h.failure == "outcome_unknown" || h.failure == "policy_buffer_lost")
+	// Steering cannot cause another model request after losing a
+	// dispatched correction. Committed tool results keep their usual handoff.
+	if s.Feedback != nil && s.Feedback.CorrectTruncated && s.Sent {
+		continuable = false
+	}
 	batch = append(batch, h.discard(h.failure)...)
 	// 终态也标识本批的预算规则，防止删掉单条失败证据中的新字段后冒充历史记录。
 	var rule string
