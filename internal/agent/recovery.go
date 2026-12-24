@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"time"
 
 	"github.com/izhl/z-harness/api/ports"
 	"github.com/izhl/z-harness/internal/event"
@@ -75,7 +76,7 @@ func (h *handle) resumeWork(ctx context.Context) error {
 		return nil
 	}
 	h.failure = ""
-	_, err := h.runAndWait(ctx, s.Turn, "", true)
+	_, err := h.runAndWait(ctx, s.Turn, time.Time{}, true)
 	return err
 }
 

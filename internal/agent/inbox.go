@@ -68,10 +68,10 @@ func (h *handle) followUp() ports.CommandID {
 	return ""
 }
 
-func (h *handle) runQueue(ctx context.Context, decision string, owner ports.CommandID, ex *execution) {
+func (h *handle) runQueue(ctx context.Context, approvalDeadline time.Time, owner ports.CommandID, ex *execution) {
 	current := owner
 	for {
-		err := h.run(ctx, decision)
+		err := h.run(ctx, approvalDeadline)
 		h.mu.Lock()
 		if current == owner {
 			// 后续轮次独立交付回执，失败只归属各自的命令。
@@ -97,7 +97,7 @@ func (h *handle) runQueue(ctx context.Context, decision string, owner ports.Comm
 			ex.handoff = h.changed
 		}
 		ctx, ex.cancel = h.activity(ctx)
-		decision = ""
+		approvalDeadline = time.Time{}
 		h.mu.Unlock()
 	}
 }

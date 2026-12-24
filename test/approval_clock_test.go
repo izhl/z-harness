@@ -3,6 +3,7 @@ package core_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -48,6 +49,172 @@ func (c *approvalClock) advance(now time.Time) func() {
 		return t.fn
 	}
 	return func() {}
+}
+
+func TestApprovalDeadlinePerCall(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		offset time.Duration
+		want   string
+	}{
+		{"before", -time.Nanosecond, "second"},
+		{"exact", 0, "denied"},
+		{"after", time.Nanosecond, "denied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, count := approvalConfig(t, "first", "second", "free")
+			clock := &approvalClock{now: time.Unix(1_800_000_000, 0).UTC()}
+			cfg.Clock = clock
+			cfg.Tools[2].RequiresApproval = false
+			var deadline time.Time
+			cfg.Tools[0].Execute = func(context.Context, json.RawMessage) (string, error) {
+				count.Add(1)
+				clock.advance(deadline.Add(tc.offset))()
+				return "first", nil
+			}
+			rt := runtimeFor(t, cfg)
+			a := pause(t, rt)
+			deadline = a.Deadline
+			cmd := control(a, "approve", "", ports.Approve)
+			receipt := submit(t, rt, cmd)
+			if err := rt.Close(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			rt = runtimeFor(t, cfg)
+			if submit(t, rt, cmd) != receipt {
+				t.Fatal("retry changed the approval receipt")
+			}
+			v := replay(t, rt)
+			if v.Status != ports.Completed || v.Pending != nil || len(v.Messages) != 6 {
+				t.Fatal("unexpected approval replay", v.Status, len(v.Messages))
+			}
+			for i, want := range []string{"first", tc.want, "free"} {
+				if m := v.Messages[i+2]; m.ToolCallID != a.Calls[i].ID || m.Content != want {
+					t.Fatalf("result %d: got %q, want %q", i, m.Content, want)
+				}
+			}
+			want := []string{"first", "free"}
+			if tc.want == "second" {
+				want = append(want, "second")
+			}
+			verifyDispatches(t, cfg.Log, want)
+			if int(count.Load()) != len(want) {
+				t.Fatal("unexpected callback count", count.Load())
+			}
+		})
+	}
+}
+
+// 派发意图已提交时，最后一次策略检查仍可能耗尽原审批期限。
+func TestApprovalDeadlineDuringPolicy(t *testing.T) {
+	cfg, count := approvalConfig(t, "write")
+	clock := &approvalClock{now: time.Unix(1_800_000_000, 0).UTC()}
+	cfg.Clock = clock
+	cfg.Tools[0].Class = ports.NonIdempotent
+	var dispatched atomic.Bool
+	cfg.Observer = contextObserver(func(o ports.Observation) {
+		if o.Type == "tool/dispatch-recorded" {
+			dispatched.Store(true)
+		}
+	})
+	var deadline time.Time
+	cfg.Policy = func(context.Context, ports.TenantID, ports.SessionID, ports.ToolCall) error {
+		if dispatched.Load() {
+			clock.advance(deadline)()
+		}
+		return nil
+	}
+	rt := runtimeFor(t, cfg)
+	a := pause(t, rt)
+	deadline = a.Deadline
+	submit(t, rt, control(a, "approve", "", ports.Approve))
+	verifyDispatches(t, cfg.Log, []string{"write"})
+	v := replay(t, rt)
+	if count.Load() != 0 || v.Status != ports.Completed || len(v.Unverified) != 0 ||
+		len(v.Messages) != 4 || v.Messages[2].Content != "denied" {
+		t.Fatal("expired dispatch must have a known, blocked result", count.Load(), v.Status)
+	}
+}
+
+func TestApprovalDeadlineParallel(t *testing.T) {
+	cfg, count := approvalConfig(t, "slow", "fast", "queued")
+	clock := &approvalClock{now: time.Unix(1_800_000_000, 0).UTC()}
+	cfg.Clock, cfg.Parallelism = clock, 2
+	for i := range cfg.Tools {
+		cfg.Tools[i].ParallelSafe = true
+	}
+	var deadline time.Time
+	started, expired := make(chan struct{}), make(chan struct{})
+	cfg.Tools[0].Execute = func(ctx context.Context, _ json.RawMessage) (string, error) {
+		close(started)
+		select {
+		case <-expired:
+			return "slow", nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	cfg.Tools[1].Execute = func(ctx context.Context, _ json.RawMessage) (string, error) {
+		select {
+		case <-started:
+			clock.advance(deadline)()
+			close(expired)
+			return "fast", nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	rt := runtimeFor(t, cfg)
+	a := pause(t, rt)
+	deadline = a.Deadline
+	submit(t, rt, control(a, "approve", "", ports.Approve))
+	verifyDispatches(t, cfg.Log, []string{"fast", "slow"})
+	v := replay(t, rt)
+	if count.Load() != 0 || v.Status != ports.Completed || len(v.Messages) != 6 ||
+		v.Messages[2].Content != "slow" || v.Messages[3].Content != "fast" || v.Messages[4].Content != "denied" {
+		t.Fatal("expiry must only block the queued call", count.Load(), v.Status)
+	}
+}
+
+// 已经开始的写操作在到期后被取消，仍需核验，不能当作从未派发。
+func TestApprovalDeadlineCancelWrite(t *testing.T) {
+	cfg, count := approvalConfig(t, "write", "queued")
+	clock := &approvalClock{now: time.Unix(1_800_000_000, 0).UTC()}
+	cfg.Clock = clock
+	started := make(chan struct{})
+	cfg.Tools[0].Class = ports.NonIdempotent
+	cfg.Tools[0].Execute = func(ctx context.Context, _ json.RawMessage) (string, error) {
+		close(started)
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	rt := runtimeFor(t, cfg)
+	a := pause(t, rt)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := rt.SubmitControl(ctx, control(a, "approve", "", ports.Approve))
+		done <- err
+	}()
+	select {
+	case <-started:
+		clock.advance(a.Deadline)()
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := rt.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ports.ErrClosed) {
+		t.Fatal("control on closed runtime", err)
+	}
+	v := replay(t, runtimeFor(t, cfg))
+	if count.Load() != 0 || v.Status != ports.NeedsVerification || len(v.Unverified) != 1 ||
+		v.Verifications[v.Unverified[0]].CallID != "write" {
+		t.Fatal("canceled write lost its verification", count.Load(), v.Status)
+	}
+	verifyDispatches(t, cfg.Log, []string{"write"})
 }
 
 func TestApprovalDeadlineRace(t *testing.T) {

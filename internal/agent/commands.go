@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/izhl/z-harness/api/ports"
 	"github.com/izhl/z-harness/internal/event"
@@ -106,11 +107,11 @@ func (h *handle) injectLocked(ctx context.Context, id ports.CommandID, entry por
 	if err := h.begin(ctx, id, queued); err != nil {
 		return zero, err
 	}
-	return h.runAndWait(ctx, id, "", false)
+	return h.runAndWait(ctx, id, time.Time{}, false)
 }
 
 // 一旦持久接收，调用方的等待期限与执行生命周期分离。显式 Cancel 才撤销本轮。
-func (h *handle) runAndWait(ctx context.Context, id ports.CommandID, decision string, drain bool) (ports.CommandReceipt, error) {
+func (h *handle) runAndWait(ctx context.Context, id ports.CommandID, approvalDeadline time.Time, drain bool) (ports.CommandReceipt, error) {
 	run, cancel := h.activity(ctx)
 	ex := &execution{cancel: cancel, ownerDone: make(chan struct{}), done: make(chan struct{})}
 	h.active = ex
@@ -119,7 +120,7 @@ func (h *handle) runAndWait(ctx context.Context, id ports.CommandID, decision st
 		// 恢复和审批会交还短租约，必须等后续轮次退出。
 		ready = ex.done
 	}
-	go h.runQueue(run, decision, id, ex)
+	go h.runQueue(run, approvalDeadline, id, ex)
 	h.mu.Unlock()
 	select {
 	case <-ready:
