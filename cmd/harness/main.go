@@ -25,7 +25,7 @@ const usage = `harness demo --offline [--session ID]
 harness run --session ID --prompt TEXT (--offline | --endpoint URL --model NAME)
 harness code --workspace DIR --dir STATE --session ID --endpoint URL --model NAME
   [--action start|pending|approve|reject|cancel|resume|verify] [--prompt TEXT] [--token ID]
-  [--correct-truncated] [--go-test] [--token-budget N --byte-upper-bound] [--conclusion RESULT --evidence ID]
+  [--repeat-reminder] [--correct-truncated] [--go-test] [--token-budget N --byte-upper-bound] [--conclusion RESULT --evidence ID]
 harness resume --session ID (--offline | --endpoint URL --model NAME) [--prompt TEXT]
 harness replay --session ID [--after SEQ]
 run, code and resume: --live enables SSE and interactive commands on stdin (progress on stderr).
@@ -67,8 +67,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 	}
 	fs := flag.NewFlagSet(mode, flag.ContinueOnError)
 	var coding codeOptions
-	var correctTruncated bool
+	var correctTruncated, repeatReminder bool
 	if mode == "code" {
+		fs.BoolVar(&repeatReminder, "repeat-reminder", false, "Advise after 3, 5 and 8 identical reads or checks (repeat this flag on resume and approval)")
 		fs.BoolVar(&correctTruncated, "correct-truncated", false, "Request a complete tool batch once per turn after an output limit (extra step and usage, repeat on resume and approval)")
 		fs.BoolVar(&coding.goTest, "go-test", false, "Run approved tests and repair a reviewed Go package on macOS")
 		fs.StringVar(&coding.workspace, "workspace", "", "Existing workspace separate from state")
@@ -194,6 +195,16 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 			return ports.ErrConfig
 		}
 		cfg.CorrectTruncated = correctTruncated
+		if repeatReminder {
+			cfg.RepeatReminder = comparableObservation
+			notices := make(repeatNotices, 128)
+			if coding.live != nil {
+				coding.live.repeats = notices
+			} else {
+				cfg.Observer = notices
+				defer notices.flush(json.NewEncoder(os.Stderr))
+			}
+		}
 		return coding.run(ctx, cfg, ports.SessionID(*id), *text, out)
 	}
 	if mode == "run" && *text == "" {

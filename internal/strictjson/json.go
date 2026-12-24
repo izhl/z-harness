@@ -89,7 +89,8 @@ func readValue(d *json.Decoder, depth int, fold bool) (any, bool) {
 		_, err := d.Token()
 		return obj, err == nil
 	case json.Delim('['):
-		var array []any
+		// Preserve [] as distinct from null when the parsed value is encoded.
+		array := []any{}
 		for d.More() {
 			v, ok := readValue(d, depth+1, fold)
 			if !ok {

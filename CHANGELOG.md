@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added [`harness code --repeat-reminder`](docs/coding.md#repeated-observations) and the optional `api.Options.RepeatReminder` result selector. Repeated read-only observations can trigger advice in the next scheduled request. Existing sessions keep the option off.
 - Added [`harness code --correct-truncated`](docs/coding.md#incomplete-tool-calls) and `api.Options.CorrectTruncated`. For a confirmed output limit with unfinished tool arguments, the native HTTP client can request one fresh proposal per turn. The discarded batch consumes its own step and usage. The default remains off.
 
 - Custom models can implement [MeteredModel](docs/event-contract.md#adapter-meter) to report usage independently for failed attempts after verifying the terminal state. Existing adapters retain their settlement rules. For incomplete responses, the runtime still estimates charges from the reservation.

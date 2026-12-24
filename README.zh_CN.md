@@ -79,6 +79,8 @@ printf '%s' '介绍一下这本书' | ./harness run --session book1 \
 
 [`harness code --correct-truncated`](docs/coding.md#incomplete-tool-calls) 允许模型在输出达限、工具参数未完成时每轮重新生成一次。默认关闭。整批丢弃，下一步单独计量，替代提案仍需逐项审批。审批和恢复沿用相同开关。支持普通响应、`--stream`、`--live` 和 macOS 的 `--go-test`。普通 `run`、`resume` 不注册工作区工具。只读 `replay` 无需开关。
 
+[`harness code --repeat-reminder`](docs/coding.md#repeated-observations) 默认关闭。连续 3、5、8 次相同读取或已审批的格式检查得到相同结果时，下一次原定模型请求会提示尝试其他做法。提醒占用输入预算，模型可以忽略。审批与恢复时须沿用开关。
+
 ## 独立构建与抽取
 
 ```sh

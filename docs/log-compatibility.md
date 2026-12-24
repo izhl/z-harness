@@ -13,6 +13,12 @@ go test -count=1 -race ./api/ports ./internal/sessionlog/jsonl ./examples/replay
 
 The [example](../examples/replay/main.go) creates a session in a temporary directory. The sample model requests a color lookup. After checking tool registration, authorization, and arguments, the runtime invokes a read-only tool once. The model then answers using the result. Two fresh runtimes, each configured without a model or tools, call `Replay` once apiece. The program verifies that the projections match exactly, the runtime sent two model requests, and the tool ran once. On success, the JSON output has `status` set to `completed`, `receipts.lookup.output` set to “样本 A 是蓝色。” (“Sample A is blue.”), and `charged_tokens` set to 30. The example removes the temporary data and keys on exit.
 
+## Repeat reminders
+
+With the option off, the new fields are omitted and the original configuration digest and request encoding are unchanged. Resume earlier sessions with the option off. Enabling the selector adds `repeat-reminder/v1` to the configuration digest. Keep it enabled through approvals and recovery. Read-only replay needs neither a model nor the selector. No event type or format version changes.
+
+For example, after three matching observations, `{"tool":"read","count":3,"threshold":3}` is valid in `feedback.repeat`. Reporting count 4 there is invalid. The [takeover test](../internal/agent/repeat_test.go) covers this mismatch and reordered results. Use a compatible reader for enabled logs. For rollback, start a separate session on the older binary or restore a complete pre-upgrade backup. Never strip fields from existing events.
+
 ## Tool correction
 
 Disabled sessions retain their existing binding and encoding. Older logs resume with the flag off. Enabling correction adds `correct-truncated/v1` to the session configuration digest. Keep that setting through handoffs. The [takeover test](../internal/agent/breakpoints_test.go) verifies both a settled batch and one missing its step end. Replay rejects an incomplete correction batch. Restart after settlement can enter the separately budgeted next step. Do not use an older reader on these sessions. To roll back, keep a compatible binary for enabled histories and use a fresh session or restore a complete pre-upgrade backup for the old binary.

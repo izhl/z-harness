@@ -33,6 +33,13 @@ cmd/harness:TestRepairCLI
 cmd/harness:TestRepairHistory
 cmd/harness:TestRepairProject
 cmd/harness:TestRepairStops
+cmd/harness:TestRepeatBoundaries
+cmd/harness:TestRepeatCLI
+cmd/harness:TestRepeatCheckRestart
+cmd/harness:TestRepeatEligibility
+cmd/harness:TestRepeatInFlight
+cmd/harness:TestRepeatLimits
+cmd/harness:TestRepeatLive
 examples/embed:TestCancelRunningModel
 examples/embed:TestDispatchFailure
 examples/embed:TestDispatchFailure/retry-on-resume
@@ -64,6 +71,7 @@ examples/embed:TestExternalReadVolume/4-verified
 examples/embed:TestExternalReadVolume/8-plain
 examples/embed:TestExternalReadVolume/8-verified
 examples/embed:TestExternalReceipt
+examples/embed:TestExternalRepeatReminder
 examples/embed:TestExternalRequestProof
 examples/embed:TestExternalRequestProof/budget/reserved
 examples/embed:TestExternalRequestProof/request/attempt-started
@@ -161,6 +169,7 @@ internal/agent:TestPersistentBreakpoints/request/response-started
 internal/agent:TestPersistentBreakpoints/request/response-started#01
 internal/agent:TestQueueAndFrozenFeedback
 internal/agent:TestRepairIdentityIgnoresLeaseAndTail
+internal/agent:TestRepeatTakeover
 internal/agent:TestResumeReadback
 internal/agent:TestReviewDrainAvailability
 internal/agent:TestReviewDrainAvailability/active
@@ -179,6 +188,7 @@ internal/architecture:TestForbiddenImports
 internal/architecture:TestImportLayers
 internal/architecture:TestPublicSignatures
 internal/architecture:TestRejectPrivateTypes
+internal/event:TestObservationKey
 internal/model/native:TestEndpoint
 internal/model/native:TestErrorEventBoundary
 internal/model/native:TestErrorEventBoundary/denied
@@ -792,6 +802,8 @@ test:TestReceiptGuard
 test:TestReceiptGuard/cancel
 test:TestReceiptGuard/verify
 test:TestRejectedContinuation
+test:TestRepeatExcerpt
+test:TestRepeatResultEvidence
 test:TestRepresentableRemainders
 test:TestRequestFailurePhases
 test:TestRequestFailurePhases/ambiguous

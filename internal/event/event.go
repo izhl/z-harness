@@ -32,6 +32,7 @@ type Data struct {
 	ToolVersions    map[string]string     `json:"tool_versions,omitempty"`
 	TriggerID       string                `json:"trigger_id,omitempty"`
 	FullResult      string                `json:"full_result,omitempty"`
+	Comparable      bool                  `json:"comparable,omitempty"`
 	Extension       string                `json:"extension,omitempty"`
 	Input           *ports.InboxEntry     `json:"input,omitempty"`
 	ClaimSeq        ports.EventSeq        `json:"claim_seq,omitempty"`

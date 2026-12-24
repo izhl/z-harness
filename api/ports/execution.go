@@ -70,6 +70,7 @@ type IsolatedTool struct {
 
 // Observation 仅包含标识和计量，不向观察者暴露消息。
 type Observation struct {
+	Repeat    *ToolRepeat // 仅在携带提醒的逻辑请求首次派发时提供独立副本。
 	TenantID  TenantID
 	SessionID SessionID
 	Seq       EventSeq
@@ -84,13 +85,22 @@ type Price struct {
 	Source                    string
 	InputMicros, OutputMicros int64
 }
+
+// ToolRepeat describes a consecutive run without exposing arguments or output.
+type ToolRepeat struct {
+	Tool      string `json:"tool"`
+	Count     int    `json:"count"`
+	Threshold int    `json:"threshold"`
+}
+
 type Feedback struct {
-	CorrectTruncated bool   `json:"correct_truncated,omitempty"`
-	Used             int64  `json:"used_tokens"`
-	RemainingSteps   int    `json:"remaining_steps"`
-	ElapsedMS        int64  `json:"elapsed_ms"`
-	Cost             string `json:"cost"`
-	Cache            string `json:"cache"`
+	Repeat           *ToolRepeat `json:"repeat,omitempty"`
+	CorrectTruncated bool        `json:"correct_truncated,omitempty"`
+	Used             int64       `json:"used_tokens"`
+	RemainingSteps   int         `json:"remaining_steps"`
+	ElapsedMS        int64       `json:"elapsed_ms"`
+	Cost             string      `json:"cost"`
+	Cache            string      `json:"cache"`
 }
 type InputMode string
 

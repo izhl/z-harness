@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -66,7 +67,13 @@ func (c *Client) Prepare(ctx context.Context, req ports.ModelRequest) (json.RawM
 	}
 	body := chatRequest{Model: c.opts.Model, MaxTokens: req.MaxTokens, Stream: c.opts.Stream}
 	if req.Feedback != nil {
-		b, err := json.Marshal(req.Feedback)
+		feedback := *req.Feedback
+		if r := feedback.Repeat; r != nil {
+			hint := fmt.Sprintf("TOOL_REPEAT tool=%s count=%d threshold=%d. Identical arguments and results. Try a different approach or explain the blocker.", r.Tool, r.Count, r.Threshold)
+			body.Messages = append(body.Messages, message{Role: "system", Content: hint})
+			feedback.Repeat = nil
+		}
+		b, err := json.Marshal(feedback)
 		if err != nil {
 			return nil, ports.ErrModelProtocol
 		}

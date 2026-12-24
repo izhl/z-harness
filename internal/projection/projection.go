@@ -13,8 +13,9 @@ import (
 )
 
 type Dispatch struct {
-	Reference string
-	Effect    ports.EffectClass
+	Reference  string
+	Effect     ports.EffectClass
+	comparable bool
 }
 
 // TakeoverProof 仅用于条件接管前后两次完整回读。末批相同不足以证明更早的批次未变。
@@ -29,6 +30,7 @@ func (p *TakeoverProof) Confirms(old *TakeoverProof, epoch ports.LeaseEpoch, pay
 }
 
 type State struct {
+	repeat   repeatRun
 	history  contextState
 	Proposal ContextProposal
 	// 只在从持久记录读取分支首批时暂存父投影，应用后立即释放。
@@ -317,6 +319,7 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 			return ports.ErrCorrupt
 		}
 		s.Turn, s.Status, s.Step = d.Command, ports.Running, 0
+		s.repeat = repeatRun{}
 		s.Correction = nil
 		s.history.turnStart, s.history.material, s.history.answered = len(s.Messages), false, false
 		s.inputAccepted, s.inputClaimed, s.Continue = false, false, false
@@ -348,6 +351,7 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 			return ports.ErrCorrupt
 		}
 		if d.Code == event.CorrectionCode {
+			s.repeat = repeatRun{}
 			s.Correction = &ports.ToolCorrection{DiscardedStep: s.Step, Steps: s.Step}
 			s.Continue = true
 		}
@@ -373,6 +377,7 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 				return ports.ErrCorrupt
 			}
 		case "user/message-accepted":
+			s.repeat = repeatRun{}
 			if s.Claim != nil {
 				if d.ClaimSeq != s.Claim.ClaimSeq || d.Command != s.Claim.ID || d.Message.Role != "user" || d.Message.Content != s.Claim.Entry.Text || len(d.Message.ToolCalls) > 0 || d.Message.ToolCallID != "" {
 					return ports.ErrCorrupt
@@ -458,7 +463,7 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 		}
 		s.history.evidence = d.View
 		correcting := s.Correction != nil && s.Correction.DiscardedStep+1 == s.Step
-		if correcting != (s.Feedback != nil && s.Feedback.CorrectTruncated) ||
+		if correcting != (s.Feedback != nil && s.Feedback.CorrectTruncated) || !s.repeat.matches(s.Feedback) ||
 			event.Digest(s.Feedback) != event.Digest(d.Logical.Feedback) {
 			return ports.ErrCorrupt
 		}
@@ -503,6 +508,7 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 			return ports.ErrCorrupt
 		}
 		s.Sent = true
+		s.repeat.notice.Threshold = 0
 	case "request/response-started":
 		if !s.Sent || d.Attempt != s.Attempt || s.responseStarted {
 			return ports.ErrCorrupt
@@ -607,13 +613,23 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 				return ports.ErrCorrupt
 			}
 		}
-		s.SentCalls[d.Call.ID] = Dispatch{d.Reference, d.Effect}
+		s.SentCalls[d.Call.ID] = Dispatch{Reference: d.Reference, Effect: d.Effect}
 	case "tool/outcome-recorded":
 		if !s.validOutcome(d) || !s.recordResult(d) {
 			return ports.ErrCorrupt
 		}
 		s.Outcomes[d.Message.ToolCallID] = *d.Message
 		s.OutcomeCodes[d.Message.ToolCallID] = d.Code
+		if d.Comparable {
+			id := d.Message.ToolCallID
+			sent := s.SentCalls[id]
+			decision := s.decisions[id]
+			if sent.Effect != ports.ReadOnly || decision != "allowed" && decision != "approved" || d.Status != "" || d.Code != "" || recovering {
+				return ports.ErrCorrupt
+			}
+			sent.comparable = true
+			s.SentCalls[id] = sent
+		}
 		if d.Status == ports.NeedsVerification {
 			s.trackUnknown(d)
 		}
@@ -624,6 +640,7 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 		}
 		s.addMessage(*d.Message, seq)
 		s.recordProposal(s.Calls[0])
+		s.observeResult(s.Calls[0], d)
 		s.Calls = s.Calls[1:]
 	case "policy/decision-recorded":
 		if d.Result == "context_rejected" && s.Turn != "" {

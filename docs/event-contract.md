@@ -44,6 +44,14 @@ The batch contains `request/failed`, usage, settlement, `request/attempt-ended`,
 
 `ReplayView.Correction` records the discarded step and total started steps in the current or most recent turn. Only `turn/started` resets this state. A dispatched correction consumes the one request even after a transport failure or restart. See [upgrade and rollback](log-compatibility.md#tool-correction).
 
+## Optional repeat reminders
+
+The host can set `api.Options.RepeatReminder` to select successful read-only executions whose filtered result gives complete evidence. The selector receives the tool name and result before runtime clipping. A panic or false return excludes that observation. Keep the selector pure, safe for concurrent use and versioned with the host profile. See the [external consumer test](../examples/embed/repeat_test.go).
+
+An eligible `tool/outcome-recorded` carries `comparable=true`. Only the matching `tool/result-committed` advances the run, in declaration order. The projection compares the tool name, strict JSON arguments with sorted object keys, and the full result verified against any stored clip. Numeric spelling and array order are preserved. Call IDs pair declarations and results within a group. The projection retains one comparison key, a count and the highest pending threshold. It never scans the shortened model view for matches or invokes the selector on replay.
+
+The next `developer/message-added` and `request/envelope-recorded` carry the same optional `feedback.repeat` with `tool`, `count` and `threshold`. Replay rejects a count inconsistent with committed evidence. The native adapter renders one system message before measuring the request. Custom adapters decide how to render `Feedback.Repeat`. The first `request/dispatched` consumes the pending threshold and supplies a copy in `Observation.Repeat`. This records permission to send. It cannot establish delivery to a provider or a change in model behavior. Transport retries preserve the frozen advice without another observer notice.
+
 ## Preflight rejection and stopping retries
 
 - If a native HTTP attempt has reserved its budget and local credential resolution then fails or returns an empty or malformed credential, the log keeps `request/attempt-started` and omits `request/dispatched`. The failed attempt closes with `credential_unavailable`. Both `request/usage-recorded` and `budget/settled` record zero tokens and zero cost for this attempt. The estimated charge count stays unchanged. Earlier dispatched attempts settle independently. Resubmission with the same key reuses the original receipt. Continue with a new command once credentials are available.
