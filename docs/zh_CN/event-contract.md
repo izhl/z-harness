@@ -52,6 +52,19 @@
 
 下一步的 `developer/message-added` 和 `request/envelope-recorded` 记录一致的可选 `feedback.repeat`，包含 `tool`、`count`、`threshold`。回放拒绝与已提交证据不符的次数。原生适配器在计量前生成一条系统消息，自定义适配器自行处理 `Feedback.Repeat`。首次 `request/dispatched` 消耗待提示档位，并通过 `Observation.Repeat` 交付副本。该事件仅证明获准发送，无法证明服务端收到或模型改变行动。传输重试保持冻结内容，不再通知观察者。
 
+<a id="window-recovery"></a>
+## 本地摘要与超窗恢复
+
+启用[本地摘要](context.md#local-summaries)时，`session/created.auto_policy` 记录 `local-summary/v1`、目标值、保护组数和授权回调状态。主路由逻辑请求的 `context_evidence.auto` 保存选择、大小、估算和期限。回放从原始来源与组下标重建逻辑消息。派发时按冻结读数核验报文摘要，账本仍按原规则预留和结算。
+
+符合恢复条件的拒绝没有助手帧。以下事件按顺序在同一批提交。
+
+1. `request/failed` 记录 `context_length_exceeded`，标记 `code=local-summary/v1`，进度按原序号显示标记。
+2. `request/usage-recorded`、`budget/settled`、`request/attempt-ended` 闭合原尝试，未知用量按预留结算，普通重试标志为假。
+3. `step/ended` 带相同标记。新的 `step/started`、原开发者反馈（如有）和 `request/envelope-recorded` 冻结更小的视图。保留 `previous_attempt`、`original_digest` 和原期限。工具定义及版本、输出上限和重复提醒不变，不领取新输入，也不重复发送观察通知。
+
+新尝试另行预留并取得派发许可。恢复机会在整批提交时消耗，即使派发前进程终止也不重发。缺少结算或新请求、来源不符、期限变化和摘要不匹配均拒绝回放。二次超窗按失败闭合，拒绝响应与摘要不会派发工具。
+
 ## 预检拒绝与重试停止
 
 - 已预留的原生 HTTP 尝试在本地获取凭据失败、凭据为空或格式无效时，保留 `request/attempt-started`，不写 `request/dispatched`。以 `credential_unavailable` 闭合失败尝试，`request/usage-recorded` 和 `budget/settled` 对本次尝试的 Token 与费用均记零，不增加估扣次数。先前已发送的尝试独立结算。同键重投沿用原回执，凭据恢复后用新命令继续。

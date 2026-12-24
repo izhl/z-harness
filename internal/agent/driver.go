@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/izhl/z-harness/api/ports"
+	"github.com/izhl/z-harness/internal/model/native"
 )
 
 // run 是模型和工具的唯一调度入口。暂停后由下一位合法写者继续。
@@ -115,6 +116,14 @@ func (h *handle) attempts(ctx context.Context) (string, error) {
 			return "", nil
 		}
 		if h.s.Attempt != "" && h.s.Charge(h.usage).Variance != nil {
+			return "", err
+		}
+		if errors.Is(err, native.ErrContextLength) && h.s.Auto != nil {
+			if recoveryErr := h.recoverWindow(ctx); recoveryErr == nil {
+				continue
+			} else if !errors.Is(recoveryErr, native.ErrContextLength) {
+				return "", recoveryErr
+			}
 			return "", err
 		}
 		reason := classify(err)

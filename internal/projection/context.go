@@ -50,6 +50,7 @@ func (s *State) validProposalRejection(batch []ports.EventEnvelope) bool {
 
 // 历史始终来自消息事件。索引和缩减记录只决定下次请求的视图。
 type contextState struct {
+	automaticReads map[int]bool
 	event.ContextSeed
 	turnStart          int
 	material, answered bool
@@ -214,25 +215,29 @@ func (s *State) render(g event.Group, i int) string {
 	return raw[:end] + tail
 }
 func (s *State) Visible() []ports.Message {
+	msgs := s.editedMessages()
+	if s.TextKeep() > 0 {
+		return s.renderText(msgs)
+	}
+	return msgs
+}
+
+func (s *State) editedMessages() []ports.Message {
 	msgs := slices.Clone(s.Messages)
 	for i := range s.history.Clips {
 		if i < len(msgs) {
 			msgs[i].Content = s.initial(i)
 		}
 	}
-	hasText := false
+
 	for _, g := range s.history.Active {
 		if g.Meter != nil {
-			hasText = true
 			continue
 		}
 		for j := 1; j < len(g.Sources); j++ {
 			i := g.Start + j
 			msgs[i].Content = s.render(g, i)
 		}
-	}
-	if hasText {
-		return s.renderText(msgs)
 	}
 	return msgs
 }

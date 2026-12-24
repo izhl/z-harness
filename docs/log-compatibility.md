@@ -13,6 +13,13 @@ go test -count=1 -race ./api/ports ./internal/sessionlog/jsonl ./examples/replay
 
 The [example](../examples/replay/main.go) creates a session in a temporary directory. The sample model requests a color lookup. After checking tool registration, authorization, and arguments, the runtime invokes a read-only tool once. The model then answers using the result. Two fresh runtimes, each configured without a model or tools, call `Replay` once apiece. The program verifies that the projections match exactly, the runtime sent two model requests, and the tool ran once. On success, the JSON output has `status` set to `completed`, `receipts.lookup.output` set to “样本 A 是蓝色。” (“Sample A is blue.”), and `charged_tokens` set to 30. The example removes the temporary data and keys on exit.
 
+<a id="local-summaries"></a>
+## Local summaries
+
+Format 1 keeps the existing event names. With `Context.AutoCompactTokens` at zero the optional fields are absent and existing configuration digests still match. Keep older sessions disabled. Enabling the policy binds its target and version to a new session. Repeat those settings through approval and recovery. Go consumers should use keyed literals for `ports.ContextOptions` and `ports.ContextView` because both gain fields. Existing model, runtime and handle interfaces are unchanged.
+
+Use a compatible reader for enabled logs. It validates the [recovery batch](event-contract.md#window-recovery) without model access. A controlled session still requires the authorization callback. The [breakpoint tests](../internal/agent/compact_test.go) exercise replacement before and after dispatch and reject edited source indices, deadlines, attempts and text. To roll back, retain a compatible binary for these logs and start separate sessions on the older version, or restore the complete pre-upgrade backup. Never remove new fields from stored events.
+
 ## Repeat reminders
 
 With the option off, the new fields are omitted and the original configuration digest and request encoding are unchanged. Resume earlier sessions with the option off. Enabling the selector adds `repeat-reminder/v1` to the configuration digest. Keep it enabled through approvals and recovery. Read-only replay needs neither a model nor the selector. No event type or format version changes.

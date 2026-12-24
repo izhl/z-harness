@@ -179,7 +179,7 @@ func (s *State) prepareFork(batch ports.CommittedBatch) (*State, error) {
 func (s *State) applyFork(d event.Data) error {
 	p := s.forkParent
 	if p == nil || s.LastSeq != 1 || d.Fork == nil || d.Digest == "" || d.Subject == "" ||
-		p.Subject != s.Subject || p.Binding != s.Binding || p.Extension != s.Extension || p.TextKeep() != s.TextKeep() {
+		p.Subject != s.Subject || p.Binding != s.Binding || p.Extension != s.Extension || p.TextKeep() != s.TextKeep() || event.Digest(p.Auto) != event.Digest(s.Auto) {
 		return ports.ErrCorrupt
 	}
 	f := d.Fork
@@ -193,6 +193,7 @@ func (s *State) applyFork(d event.Data) error {
 	}
 	s.ancestors = append(p.ancestors, ancestor{*f, p.prefixCheck})
 	s.Messages = p.Messages
+	s.history.automaticReads = p.history.automaticReads
 	if err := s.ImportContext(p.ExportContext()); err != nil {
 		return err
 	}

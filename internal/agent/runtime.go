@@ -118,6 +118,7 @@ func New(o api.Options) (api.Runtime, error) {
 			return nil, err
 		}
 		client.DetectIncomplete = o.CorrectTruncated
+		client.DetectOverflow = o.Context.AutoCompactTokens != 0
 		o.Model = client
 		r.cleanup = client.CloseIdleConnections
 	}
@@ -172,7 +173,7 @@ func (r *runtime) readFrom(ctx context.Context, log ports.SessionLog, t ports.Te
 }
 
 func (r *runtime) authorized(ctx context.Context, log ports.SessionLog, s *projection.State, historical bool) (*projection.State, error) {
-	if s.Subject != r.cfg.Subject || s.TextKeep() != 0 && r.cfg.AuthorizeContext == nil {
+	if s.Subject != r.cfg.Subject || (s.TextKeep() != 0 || s.Auto != nil && s.Auto.Controlled) && r.cfg.AuthorizeContext == nil {
 		return nil, ports.ErrDenied
 	}
 	accesses := r.readAccesses(s, historical)
@@ -253,7 +254,7 @@ func (r *runtime) open(ctx context.Context, t ports.TenantID, id ports.SessionID
 	owner := rand.Text()
 	acquired := event.New("session/lease-acquired", event.Data{Subject: r.cfg.Subject})
 	if create {
-		initial := []ports.SessionEvent{event.New("session/created", event.Data{Subject: r.cfg.Subject, Binding: r.binding, Extension: r.extension, TextKeep: r.textKeep()}), acquired}
+		initial := []ports.SessionEvent{event.New("session/created", event.Data{Subject: r.cfg.Subject, Binding: r.binding, Extension: r.extension, TextKeep: r.textKeep(), Auto: r.autoPolicy()}), acquired}
 		if r.cfg.SystemPrompt != "" {
 			initial = append(initial, event.New("system/message-set", event.Data{Message: &ports.Message{Role: "system", Content: r.cfg.SystemPrompt}}))
 		}

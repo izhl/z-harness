@@ -25,7 +25,7 @@ const usage = `harness demo --offline [--session ID]
 harness run --session ID --prompt TEXT (--offline | --endpoint URL --model NAME)
 harness code --workspace DIR --dir STATE --session ID --endpoint URL --model NAME
   [--action start|pending|approve|reject|cancel|resume|verify] [--prompt TEXT] [--token ID]
-  [--repeat-reminder] [--correct-truncated] [--go-test] [--token-budget N --byte-upper-bound] [--conclusion RESULT --evidence ID]
+  [--auto-compact [--context-tokens N]] [--repeat-reminder] [--correct-truncated] [--go-test] [--token-budget N --byte-upper-bound] [--conclusion RESULT --evidence ID]
 harness resume --session ID (--offline | --endpoint URL --model NAME) [--prompt TEXT]
 harness replay --session ID [--after SEQ]
 run, code and resume: --live enables SSE and interactive commands on stdin (progress on stderr).
@@ -67,8 +67,11 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 	}
 	fs := flag.NewFlagSet(mode, flag.ContinueOnError)
 	var coding codeOptions
-	var correctTruncated, repeatReminder bool
+	var correctTruncated, repeatReminder, autoCompact bool
+	var contextTokens int
 	if mode == "code" {
+		fs.BoolVar(&autoCompact, "auto-compact", false, "Summarize older history locally and allow one smaller request after a window rejection (extra usage, repeat flags on resume and approval)")
+		fs.IntVar(&contextTokens, "context-tokens", 32768, "Advisory target including reserved output for --auto-compact")
 		fs.BoolVar(&repeatReminder, "repeat-reminder", false, "Advise after 3, 5 and 8 identical reads or checks (repeat this flag on resume and approval)")
 		fs.BoolVar(&correctTruncated, "correct-truncated", false, "Request a complete tool batch once per turn after an output limit (extra step and usage, repeat on resume and approval)")
 		fs.BoolVar(&coding.goTest, "go-test", false, "Run approved tests and repair a reviewed Go package on macOS")
@@ -193,6 +196,21 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 	if mode == "code" {
 		if cfg.HTTP == nil || *command != "" {
 			return ports.ErrConfig
+		}
+		if autoCompact {
+			if contextTokens <= 0 {
+				return ports.ErrConfig
+			}
+			cfg.Context.AutoCompactTokens = contextTokens
+		} else {
+			fs.Visit(func(f *flag.Flag) {
+				if f.Name == "context-tokens" {
+					err = errors.New("--context-tokens requires --auto-compact")
+				}
+			})
+			if err != nil {
+				return err
+			}
 		}
 		cfg.CorrectTruncated = correctTruncated
 		if repeatReminder {

@@ -9,7 +9,9 @@ import (
 	"github.com/izhl/z-harness/internal/event"
 )
 
-func (s *State) HasReads() bool { return len(s.history.Reads) > 0 || len(s.history.Text) > 0 }
+func (s *State) HasReads() bool {
+	return len(s.history.Reads) > 0 || s.TextKeep() > 0 && len(s.history.Text) > 0 || len(s.history.automaticReads) > 0
+}
 
 func (s *State) ReadAccesses() []ports.ContextAccess {
 	if s.Fork != nil {
@@ -34,8 +36,13 @@ func (s *State) readAccesses(prefix int) []ports.ContextAccess {
 		}
 	}
 	// 文本摘要前的分叉和撤回后的历史同样按原始问答逐条鉴权。
-	for i := range h.Text {
-		indices = append(indices, i, i+1)
+	if s.TextKeep() > 0 {
+		for i := range h.Text {
+			indices = append(indices, i, i+1)
+		}
+	}
+	for i := range h.automaticReads {
+		indices = append(indices, i)
 	}
 	for i := range h.Reads {
 		indices = append(indices, i)

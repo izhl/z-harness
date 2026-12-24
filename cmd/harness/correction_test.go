@@ -197,6 +197,15 @@ func TestCorrectionStops(t *testing.T) {
 }
 
 func TestCorrectionRepair(t *testing.T) {
+	correctionRepair(t, false)
+}
+
+func TestCompactRepair(t *testing.T) {
+	correctionRepair(t, true)
+}
+
+func correctionRepair(t *testing.T, compact bool) {
+	t.Helper()
 	s := repairScenario(t, func(n int, last string, names []string) string {
 		switch n {
 		case 1, 5:
@@ -225,6 +234,10 @@ func TestCorrectionRepair(t *testing.T) {
 		return stopReply
 	})
 	s.flags = append(s.flags, "--correct-truncated", "--repeat-reminder")
+	if compact {
+		writeFixture(t, s.work, "math.go", fixtureSource+strings.Repeat("// local background\n", 200))
+		s.flags = append(s.flags, "--auto-compact", "--context-tokens", "2048")
+	}
 	binary := buildCLI(t)
 	if runtime.GOOS != "darwin" {
 		s.process(binary, false, "--prompt", "repair")
@@ -242,6 +255,9 @@ func TestCorrectionRepair(t *testing.T) {
 	}
 	if r.Status != ports.Completed || r.Repair != "passed" || r.Steps != 6 || s.requests.Load() != 6 {
 		t.Fatal("wrong terminal", r.Status, r.Repair, r.Steps)
+	}
+	if compact && (r.Compact == nil || len(r.Compact.Groups) != 1 || r.Compact.WireBytes >= r.Compact.BeforeBytes) {
+		t.Fatal("repair did not compact an old read")
 	}
 }
 

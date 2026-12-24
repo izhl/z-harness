@@ -37,6 +37,7 @@ type partialCall struct {
 
 type assembly struct {
 	detectIncomplete bool
+	detectOverflow   bool
 	id               string
 	delta            func(string) error
 	reported         bool
@@ -72,6 +73,9 @@ func (a *assembly) decode(r io.Reader, stream bool) (ports.ModelResponse, error)
 		if err != nil || len(data) == 0 {
 			return ports.ModelResponse{}, ports.ErrModelTruncated
 		}
+		if a.detectOverflow && contextError(data, true) {
+			return ports.ModelResponse{}, ErrContextLength
+		}
 		if err := a.consume(data, false); err != nil {
 			return ports.ModelResponse{}, err
 		}
@@ -83,13 +87,19 @@ func (a *assembly) decode(r io.Reader, stream bool) (ports.ModelResponse, error)
 func (a *assembly) readStream(r io.Reader) error {
 	reader := bufio.NewReader(r)
 	var event bytes.Buffer
-	var errorEvent bool
+	var errorEvent, consumed, overflow, done, named bool
 	for {
 		line, err := reader.ReadString('\n')
 		if errors.Is(err, ports.ErrModelTooLarge) {
 			return ports.ErrModelTooLarge
 		}
 		if err != nil {
+			if overflow {
+				if err == io.EOF && line == "" && event.Len() == 0 && !errorEvent {
+					return ErrContextLength
+				}
+				return ports.ErrModelProtocol
+			}
 			if errorEvent {
 				return ports.ErrModelProtocol
 			}
@@ -111,6 +121,13 @@ func (a *assembly) readStream(r io.Reader) error {
 		}
 		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 		if line == "" {
+			if a.detectOverflow && !consumed && contextError(bytes.TrimSpace(event.Bytes()), true) {
+				// Require a closed first event and a clean end, with at most
+				// one optional DONE. A mixed or torn stream is ambiguous.
+				consumed, overflow, errorEvent = true, true, false
+				event.Reset()
+				continue
+			}
 			if errorEvent {
 				return ports.ErrModelProtocol
 			}
@@ -118,6 +135,15 @@ func (a *assembly) readStream(r io.Reader) error {
 				continue
 			}
 			data := bytes.TrimSpace(event.Bytes())
+			if overflow {
+				if done || !bytes.Equal(data, []byte("[DONE]")) {
+					return ports.ErrModelProtocol
+				}
+				done = true
+				event.Reset()
+				continue
+			}
+			consumed = true
 			if bytes.Equal(data, []byte("[DONE]")) {
 				return nil
 			}
@@ -129,9 +155,18 @@ func (a *assembly) readStream(r io.Reader) error {
 		}
 		field, value, _ := strings.Cut(line, ":")
 		value = strings.TrimPrefix(value, " ")
+		if a.detectOverflow && !consumed && field == "event" {
+			if named || value != "" && value != "message" && value != "error" {
+				consumed = true
+			}
+			named = true
+		}
 		if field == "event" && value == "error" {
 			// 错误事件也要计入终止空行。只在事件闭合或流中断时确认协议错误。
 			errorEvent = true
+		}
+		if overflow && field != "" && field != "data" {
+			return ports.ErrModelProtocol
 		}
 		if field == "data" {
 			event.WriteString(value)

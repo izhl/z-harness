@@ -22,6 +22,11 @@ import (
 // 调用者可重新组合终态批次，模拟具有正确校验和但语义非法的适配器输出。
 func cut(t *testing.T, batches []ports.CommittedBatch, at string, edit func([]ports.SessionEvent) []ports.SessionEvent) *jsonl.Store {
 	t.Helper()
+	return cutOccurrence(t, batches, at, 1, edit)
+}
+
+func cutOccurrence(t *testing.T, batches []ports.CommittedBatch, at string, n int, edit func([]ports.SessionEvent) []ports.SessionEvent) *jsonl.Store {
+	t.Helper()
 	dir := t.TempDir()
 	store, err := jsonl.New(filepath.Join(dir, "data"), filepath.Join(dir, "keys"))
 	if err != nil {
@@ -33,7 +38,10 @@ func cut(t *testing.T, batches []ports.CommittedBatch, at string, edit func([]po
 		for _, e := range b.Events {
 			part = append(part, ports.SessionEvent{Type: e.Type, Payload: e.Payload})
 		}
-		last := slices.Contains(names(b), at)
+		if slices.Contains(names(b), at) {
+			n--
+		}
+		last := n == 0
 		if last && edit != nil {
 			part = edit(part)
 		}

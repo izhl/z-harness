@@ -69,6 +69,7 @@ func (h *handle) freeze(ctx context.Context) error {
 		batch = append(batch, event.New("developer/message-added", event.Data{Feedback: logical.Feedback}))
 	}
 	wire, measure, err := h.prepareView(ctx, &logical)
+	wire, measure, auto, err := h.localView(ctx, &logical, wire, measure, err, false)
 	if err != nil {
 		return h.decline(err, "primary", measure)
 	}
@@ -87,7 +88,7 @@ func (h *handle) freeze(ctx context.Context) error {
 	defer h.mu.Unlock()
 	d := event.Data{ToolVersions: versions, Logical: &logical, Digest: event.Digest(logical), Elapsed: h.elapsed()}
 	if measure != nil {
-		d.View = &event.ViewEvidence{Through: s.LastSeq, Version: s.Context.Version, History: s.CandidateDigest(), Window: *measure}
+		d.View = &event.ViewEvidence{Auto: auto, Through: s.LastSeq, Version: s.Context.Version, History: s.CandidateDigest(), Window: *measure}
 	}
 	batch = append(batch, event.New("request/envelope-recorded", d))
 	return h.write(ctx, false, batch...)
@@ -102,6 +103,9 @@ func (h *handle) route() (ports.ModelAdapter, string) {
 
 func (h *handle) startAttempt(ctx context.Context) error {
 	s, cfg := h.s, h.r.cfg
+	if h.windowExpired() {
+		return ports.ErrLimit
+	}
 	h.usage = ports.Usage{}
 	model, route := h.route()
 	wire := h.candidate
@@ -148,6 +152,9 @@ func (h *handle) dispatch(ctx context.Context) error {
 	if err := h.checkForkRead(ctx); err != nil {
 		return err
 	}
+	if h.windowExpired() {
+		return ports.ErrLimit
+	}
 	return h.commit(ctx, event.New("request/dispatched", event.Data{Attempt: h.s.Attempt, Digest: h.s.Frozen.Digest}))
 }
 
@@ -156,7 +163,13 @@ func (h *handle) dispatchHTTP(ctx context.Context) error {
 	if err := h.dispatch(ctx); err != nil {
 		return err
 	}
-	return h.checkForkRead(ctx)
+	if err := h.checkForkRead(ctx); err != nil {
+		return err
+	}
+	if h.windowExpired() {
+		return ports.ErrLimit
+	}
+	return ctx.Err()
 }
 
 func (h *handle) settlement(usage ports.Usage, reason string, retry bool) []ports.SessionEvent {
@@ -317,7 +330,7 @@ func (h *handle) send(ctx context.Context) error {
 		// Only the native decoder can attest both the terminal boundary
 		// and an unfinished batch. A broken stream shares the public error.
 		if nativeClient && validStart && errors.Is(err, ports.ErrToolArgsTruncated) && answer.FinishReason == "length" &&
-			h.r.cfg.CorrectTruncated && s.Correction == nil && len(s.Logical.Tools) != 0 && s.Charge(h.usage).Variance == nil {
+			h.r.cfg.CorrectTruncated && !s.RecoveringWindow() && s.Correction == nil && len(s.Logical.Tools) != 0 && s.Charge(h.usage).Variance == nil {
 			return h.discardTruncated(ctx)
 		}
 		return err

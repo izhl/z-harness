@@ -28,7 +28,7 @@ func (s *State) closeTextTurn(seq ports.EventSeq) {
 func (s *State) textRef(i int) string {
 	h := &s.history
 	t, ok := h.Text[i]
-	if !ok || len(h.Text)-t.Number < h.TextKeep {
+	if h.TextKeep == 0 || !ok || len(h.Text)-t.Number < h.TextKeep {
 		return ""
 	}
 	return event.Digest([]any{s.TenantID, s.SessionID, s.Binding, s.Extension, s.Context.Version, t, h.Sources[i : i+2]})
