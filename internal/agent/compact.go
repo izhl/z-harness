@@ -144,7 +144,7 @@ func (h *handle) windowExpired() bool {
 func (h *handle) recoverWindow(ctx context.Context) error {
 	s, cfg := h.s, h.r.cfg
 	if _, nativeRoute := cfg.Model.(*native.Client); !nativeRoute || s.Auto == nil || !s.WindowEligible() ||
-		s.TaskSteps() >= cfg.MaxSteps || (s.Task == nil && s.Attempts >= cfg.MaxAttempts) || (s.Task != nil && s.Task.WindowRecovered) || h.taskExpired() || !h.r.now().Before(s.AutoView().Deadline) {
+		s.TaskSteps() >= cfg.MaxSteps || h.roundFull() || (s.Task == nil && s.Attempts >= cfg.MaxAttempts) || (s.Task != nil && s.Task.WindowRecovered) || h.taskExpired() || !h.r.now().Before(s.AutoView().Deadline) {
 		return native.ErrContextLength
 	}
 	// Confirm the same request still encodes exactly as dispatched.

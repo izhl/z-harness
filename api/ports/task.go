@@ -13,6 +13,41 @@ import (
 type TaskPolicy struct {
 	ID    string
 	Check func(context.Context, []Message) TaskAssessment
+	// Goal replaces ordinary follow-ups with evidence-gated rounds.
+	// PauseAfterRound affects only this invocation, never the limits.
+	Goal            GoalLimits
+	PauseAfterRound bool
+}
+
+// GoalLimits applies to each user task. The zero value disables goal mode.
+// Items counts the ordered conditions identified by TaskPolicy.ID.
+// MaxSteps and MaxTurnDuration still bound the entire task.
+type GoalLimits struct {
+	Items         int `json:"items"`
+	MaxRounds     int `json:"max_rounds"`
+	MaxRoundSteps int `json:"max_round_steps"`
+}
+
+// GoalProgress counts started rounds. Reached is the history of first
+// satisfactions at natural stops, even if evidence has since expired.
+type GoalProgress struct {
+	GoalLimits
+	Round      int   `json:"round"`
+	RoundSteps int   `json:"round_steps"`
+	Reached    []int `json:"reached,omitempty"`
+}
+
+// PendingGoalRound returns the cancellation target for an accepted
+// continuation before its first claim. A zero ID means there is none.
+func (v ReplayView) PendingGoalRound() CommandID {
+	if v.Task == nil || v.Task.Goal == nil || v.Status != Completed || len(v.Inbox) != 1 || len(v.TaskHistory) == 0 {
+		return ""
+	}
+	last := v.TaskHistory[len(v.TaskHistory)-1]
+	if last.Next == v.Inbox[0].ID && last.Turn == v.Task.Turn && v.Receipts[last.Next].Ack == "accepted" {
+		return last.Next
+	}
+	return ""
 }
 
 // TaskAssessment lists outstanding requirements in increasing order.
@@ -29,20 +64,25 @@ type TaskItem struct {
 }
 
 // TaskDecision records a natural stop, including the command for a bounded
-// follow-up when Status is "continue". It does not change the turn receipt.
+// follow-up when Status is "continue" or "paused". Added contains the
+// first satisfactions in a goal round. The turn receipt remains independent.
 type TaskDecision struct {
-	Task    CommandID  `json:"task"`
-	Turn    CommandID  `json:"turn"`
-	Steps   int        `json:"steps"`
-	Status  string     `json:"status"`
-	Reason  string     `json:"reason"`
-	Missing []TaskItem `json:"missing,omitempty"`
-	Next    CommandID  `json:"next,omitempty"`
+	Task       CommandID  `json:"task"`
+	Turn       CommandID  `json:"turn"`
+	Steps      int        `json:"steps"`
+	Status     string     `json:"status"`
+	Reason     string     `json:"reason"`
+	Missing    []TaskItem `json:"missing,omitempty"`
+	Next       CommandID  `json:"next,omitempty"`
+	Round      int        `json:"round,omitempty"`
+	RoundSteps int        `json:"round_steps,omitempty"`
+	Added      []int      `json:"added,omitempty"`
 }
 
 // TaskProgress spans any automatic follow-ups to one user command.
 // Start indexes Messages. Dispatches count recorded intents, not network I/O.
 type TaskProgress struct {
+	Goal            *GoalProgress `json:"goal,omitempty"`
 	ID              CommandID     `json:"id"`
 	Turn            CommandID     `json:"turn"`
 	Start           int           `json:"start"`
@@ -61,10 +101,15 @@ type TaskProgress struct {
 // TaskAttempt separates reservations, dispatch records, measured usage
 // and estimates. A nil usage does not establish that a request was free.
 type TaskAttempt struct {
-	Step       int    `json:"step"`
-	Reserved   int64  `json:"reserved"`
-	Dispatched bool   `json:"dispatched"`
-	Usage      *Usage `json:"usage,omitempty"`
-	Estimated  int64  `json:"estimated,omitempty"`
-	Outcome    string `json:"outcome,omitempty"`
+	Round           int    `json:"round,omitempty"`
+	ResponseStarted bool   `json:"response_started,omitempty"`
+	Settled         bool   `json:"settled,omitempty"`
+	Charged         int64  `json:"charged,omitempty"`
+	Cost            string `json:"cost,omitempty"`
+	Step            int    `json:"step"`
+	Reserved        int64  `json:"reserved"`
+	Dispatched      bool   `json:"dispatched"`
+	Usage           *Usage `json:"usage,omitempty"`
+	Estimated       int64  `json:"estimated,omitempty"`
+	Outcome         string `json:"outcome,omitempty"`
 }

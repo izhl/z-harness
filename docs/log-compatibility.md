@@ -23,6 +23,14 @@ At a natural turn end, `task/checked` follows the original command receipt in th
 
 Task checks require one attempt per step and cannot be combined with input rewriting or forking. A host receives the original turn receipt from `Inject` and reads `ReplayView.Task` and `TaskHistory` for delivery. An older binary will stop on the new mandatory events. To roll back, keep a compatible reader and writer for checked sessions, or restore a complete pre-upgrade backup and start a fresh session. Never strip events or edit bindings.
 
+## Goal rounds
+
+Opt in on a new checked session with [`--goal`](coding.md#coding-goals) or [`TaskPolicy.Goal`](../examples/embed/task_test.go). Use keyed literals for `TaskPolicy`, `TaskProgress`, `TaskDecision`, `TaskAttempt`, `Progress` and `ReplayView`. No existing interface changes. Hosts supply a versioned contract ID, the number of conditions, both round limits and a trusted checker returning every missing ordinal. A replay-only host needs the same ID. The host defines evidence and must update the ID when the contract changes. The CLI binds its own workspace and ordered items.
+
+Goal sessions use mandatory format 1 event `goal/configured` in place of `task/configured`. It includes the limits and item count. The extension binds `goal/v1` and the limits on every write. `PauseAfterRound` is a per-invocation control. A paused decision accepts the next command in the same batch as the previous receipt. For example, when item 1 is new and item 2 remains, the first decision can have `round=1`, `added=[1]` and a matching queued command. A different round, added ordinal, receipt or feedback fails [batch validation](../internal/agent/task_test.go). Only a complete claim with no dispatched work can start a fresh round after recovery. Use `ReplayView.PendingGoalRound()` as the `CancelPaused` reference to discard an unclaimed continuation and record its canceled receipt.
+
+Older sessions retain the previous encoding and scheduling. The [standalone upgrade check](standalone.md) also exercises ordinary task replay and continuation when the selected baseline supports task checks. Older readers stop on the mandatory goal event. For rollback, keep a compatible reader and writer for goal sessions or restore an entire pre-upgrade backup. Never delete events to downgrade.
+
 ## Loop hooks
 
 Format 1 events, model requests, progress and cursor rules are unchanged. Use keyed literals for `api.Options`, which gains `Hooks`. Existing runtime, adapter and tool interfaces are unchanged. An empty list or observers alone preserve the previous session binding. Tracing can start or stop at any restart.

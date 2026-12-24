@@ -44,7 +44,7 @@ const (
 	Approve       ControlKind = "approve"
 	Reject        ControlKind = "reject"
 	VerifyOutcome ControlKind = "verify_outcome"
-	// CancelPaused 按原输入命令 ID 终止待审轮次，同时丢弃排队输入。
+	// CancelPaused targets a pending approval turn or an unclaimed goal round by command ID.
 	CancelPaused ControlKind = "cancel_paused"
 	// ReconcileBudget 核验已记录的尝试差额，不改写原始用量或入账金额。
 	ReconcileBudget ControlKind = "reconcile_budget"
@@ -195,6 +195,7 @@ type ToolCorrection struct {
 }
 
 type ReplayView struct {
+	PastGoals         []TaskProgress               `json:"past_goals,omitempty"`
 	Task              *TaskProgress                `json:"task,omitempty"`
 	TaskHistory       []TaskDecision               `json:"task_history,omitempty"`
 	Correction        *ToolCorrection              `json:"correction,omitempty"`

@@ -53,7 +53,7 @@ func New(o api.Options) (api.Runtime, error) {
 			return nil, ports.ErrConfig
 		}
 		o.MaxAttempts = 1
-	} else if o.Task.Check != nil {
+	} else if o.Task.Check != nil || o.Task.Goal != (ports.GoalLimits{}) {
 		return nil, ports.ErrConfig
 	}
 	legacy := o
@@ -107,6 +107,14 @@ func New(o api.Options) (api.Runtime, error) {
 	}
 	if err := configure(&o); err != nil {
 		return nil, err
+	}
+	if o.Task.Goal != (ports.GoalLimits{}) {
+		cfg := event.TaskConfig{Goal: o.Task.Goal, Steps: o.MaxSteps, Duration: int64(o.MaxTurnDuration)}
+		if !cfg.ValidGoal() {
+			return nil, ports.ErrConfig
+		}
+	} else if o.Task.PauseAfterRound {
+		return nil, ports.ErrConfig
 	}
 	bound, err := sandbox.Bind(o.Tools, o.Isolated, o.Sandbox)
 	if err != nil {
@@ -273,7 +281,11 @@ func (r *runtime) open(ctx context.Context, t ports.TenantID, id ports.SessionID
 	if create {
 		initial := []ports.SessionEvent{event.New("session/created", event.Data{Subject: r.cfg.Subject, Binding: r.binding, Extension: r.extension, TextKeep: r.textKeep(), Auto: r.autoPolicy()})}
 		if policy := r.taskConfig(); policy != nil {
-			initial = append(initial, event.New("task/configured", event.Data{Task: policy}))
+			kind := "task/configured"
+			if policy.ValidGoal() {
+				kind = "goal/configured"
+			}
+			initial = append(initial, event.New(kind, event.Data{Task: policy}))
 		}
 		initial = append(initial, acquired)
 		if r.cfg.SystemPrompt != "" {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,6 +27,9 @@ func (w *workspace) enableChecks(cfg *api.Options, o codeOptions) error {
 			return ports.ErrConfig
 		}
 		seen[raw] = true
+		if o.goal && kind == "write" && o.readOnly {
+			return ports.ErrConfig
+		}
 		if o.action == "start" {
 			if _, err := w.current(path); err != nil {
 				return ports.ErrConfig
@@ -33,7 +37,34 @@ func (w *workspace) enableChecks(cfg *api.Options, o codeOptions) error {
 		}
 	}
 	w.requirements, w.readOnly = o.requirements, o.readOnly
-	data, _ := json.Marshal([]any{"workspace-task/v1", w.profile, w.requirements})
+	version := "workspace-task/v1"
+	if o.goal {
+		version = "workspace-goal/v1"
+		if o.action != "replay" {
+			if o.steps <= 0 || o.goalTimeout <= 0 {
+				return ports.ErrConfig
+			}
+			cfg.Task.Goal = ports.GoalLimits{Items: len(w.requirements), MaxRounds: o.rounds, MaxRoundSteps: o.roundSteps}
+			cfg.Task.PauseAfterRound = o.pauseAfterRound
+			cfg.MaxSteps, cfg.MaxTurnDuration = o.steps, o.goalTimeout
+			cfg.Window.MaxBytes = 1 << 20
+			cfg.HTTP.MaxResponseBytes = 1 << 20
+			cfg.SystemPrompt = workspacePrompt + "Read back a change when a final read is required." + workspaceSafety
+			policy := cfg.Policy
+			cfg.Policy = func(ctx context.Context, tenant ports.TenantID, id ports.SessionID, call ports.ToolCall) error {
+				if err := policy(ctx, tenant, id, call); err != nil {
+					return err
+				}
+				// Verification checks the original authority and arguments
+				// after a possible effect. Its old baseline may be gone.
+				if call.Name != "read" && o.action != "verify" {
+					return w.preview(call, &proposal{})
+				}
+				return nil
+			}
+		}
+	}
+	data, _ := json.Marshal([]any{version, w.profile, w.requirements})
 	cfg.Task.ID = fmt.Sprintf("%x", sha256.Sum256(data))
 	if o.action != "replay" {
 		cfg.Task.Check = w.assess
@@ -202,6 +233,13 @@ func (w *workspace) completion(v ports.ReplayView) *completion {
 	}
 	a := w.assess(context.Background(), messages)
 	c := &completion{Status: "blocked", Reason: "missing_decision", Missing: a.Missing}
+	if t.Goal != nil {
+		for i := range w.requirements {
+			if !slices.ContainsFunc(a.Missing, func(item ports.TaskItem) bool { return item.Number == i+1 }) {
+				c.Satisfied = append(c.Satisfied, i+1)
+			}
+		}
+	}
 	switch {
 	case v.Status == ports.NeedsVerification || len(v.Unverified) > 0:
 		c.Reason = "needs_verification"
@@ -238,6 +276,16 @@ func (w *workspace) completion(v ports.ReplayView) *completion {
 		d := v.TaskHistory[len(v.TaskHistory)-1]
 		if d.Task == t.ID && d.Turn == t.Turn && d.Steps == t.Steps && (d.Status != "completed" || len(a.Missing) == 0) {
 			c.Status, c.Reason = d.Status, d.Reason
+			if t.Goal != nil && d.Next != "" {
+				switch {
+				case v.Receipts[d.Next].Status == ports.Canceled:
+					c.Status, c.Reason = "blocked", "canceled"
+				case !time.Now().Before(t.Deadline):
+					c.Status, c.Reason = "blocked", "deadline"
+				case v.PendingGoalRound() != d.Next:
+					c.Status, c.Reason = "blocked", "missing_handoff"
+				}
+			}
 		}
 	}
 	return c

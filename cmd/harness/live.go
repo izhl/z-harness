@@ -57,9 +57,10 @@ func writePage(ctx context.Context, rt api.Runtime, id ports.SessionID, after po
 }
 
 type completion struct {
-	Status  string           `json:"status"`
-	Reason  string           `json:"reason"`
-	Missing []ports.TaskItem `json:"missing,omitempty"`
+	Satisfied []int            `json:"satisfied,omitempty"`
+	Status    string           `json:"status"`
+	Reason    string           `json:"reason"`
+	Missing   []ports.TaskItem `json:"missing,omitempty"`
 }
 
 type reviewChoice struct {
@@ -77,6 +78,7 @@ type console struct {
 	detached chan struct{}
 	cursor   ports.EventSeq
 	repair   bool
+	goal     bool
 	choices  map[string]reviewChoice
 	preview  func(ports.ReplayView)
 	decide   func(ports.ReplayView, string, string) (ports.ControlCommand, error)
@@ -193,13 +195,21 @@ type operation struct {
 	err     error
 }
 
-func (c *console) start(ctx context.Context, rt api.LiveRuntime, h api.AgentHandle, cmd ports.CommandID, prompt string) operation {
+// A terminal goal needs only replay, including any requested live suffix.
+func goalStopped(v ports.ReplayView) bool {
+	return v.Task != nil && v.Task.Goal != nil && v.Status != ports.Running && v.Pending == nil && len(v.Inbox) == 0
+}
+
+func (c *console) start(ctx context.Context, rt api.LiveRuntime, h api.AgentHandle, cmd ports.CommandID, prompt string) (op operation) {
 	var err error
 	if h == nil {
 		h, err = rt.Resume(ctx, "local", c.id)
 		if errors.Is(err, ports.ErrApprovalRequired) && prompt == "" {
 			return operation{}
 		}
+	}
+	if c.goal && h != nil {
+		defer func() { op.err = errors.Join(op.err, h.Dispose(context.Background())) }()
 	}
 	if err != nil || prompt == "" {
 		return operation{err: err}
@@ -217,12 +227,14 @@ func (c *console) drive(parent context.Context, runtime api.Runtime, resume bool
 		return receipt, err
 	}
 	var h api.AgentHandle
+	var stopped bool
 	if resume {
 		v, err := rt.Replay(ctx, "local", c.id)
 		if err != nil {
 			return receipt, err
 		}
 		c.cursor = v.LastSeq
+		stopped = goalStopped(v)
 		if after != nil {
 			c.cursor = *after
 		}
@@ -253,7 +265,11 @@ func (c *console) drive(parent context.Context, runtime api.Runtime, resume bool
 	interrupt := parent.Done()
 	done := make(chan operation, 1)
 	busy := true
-	go func() { done <- c.start(ctx, rt, h, cmd, prompt) }()
+	if stopped {
+		done <- operation{}
+	} else {
+		go func() { done <- c.start(ctx, rt, h, cmd, prompt) }()
+	}
 	defer func() {
 		if busy {
 			rt.Close(context.Background())
@@ -322,7 +338,7 @@ func (c *console) drive(parent context.Context, runtime api.Runtime, resume bool
 			reviewed = true
 		}
 		if canceling && !busy {
-			if status == ports.Paused && result == nil && c.decide != nil {
+			if (status == ports.Paused || c.goal && status == ports.Completed) && result == nil && c.decide != nil {
 				return receipt, c.cancelPause(ctx, rt)
 			}
 			return receipt, errors.Join(result, context.Canceled)
@@ -362,6 +378,9 @@ func (c *console) cancelPause(ctx context.Context, rt api.LiveRuntime) error {
 	v, err := rt.Replay(ctx, "local", c.id)
 	if err != nil {
 		return err
+	}
+	if v.Pending == nil && v.PendingGoalRound() == "" {
+		return context.Canceled
 	}
 	control, err := c.decide(v, "cancel", "")
 	if err != nil {

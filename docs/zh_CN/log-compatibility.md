@@ -13,6 +13,15 @@ go test -count=1 -race ./api/ports ./internal/sessionlog/jsonl ./examples/replay
 
 [示例](../../examples/replay/main.go)在临时目录新建会话。内置样例模型先请求查询颜色，经过注册、授权和参数校验后调用一次只读工具，再根据工具结果回答。两个新运行时都不配置模型和工具，各自执行一次 `Replay`。程序检查两份投影完全相同、模型发送两次、工具执行一次。成功时输出 JSON，其中 `status` 为 `completed`，`receipts.lookup.output` 为“样本 A 是蓝色。”，`charged_tokens` 为 30。示例结束会清理临时数据和密钥。
 
+<a id="goal-rounds"></a>
+## 目标轮次
+
+新会话在有序的 `--require` 条件上启用 [`--goal`](../coding.md#coding-goals)。普通任务继续使用 `task/configured` 和原有补问规则。目标会话在创建批次使用格式 1 的必需事件 `goal/configured`，记录条件数量、轮次、步数和时长上限。恢复和审批时必须匹配工作区、条件顺序、模型配置、权限及限额。只读回放只需本地状态、原工作区、格式化工具及 `--goal` 和原条件。Go 宿主使用具名字段构造 [`ports.TaskPolicy`](../../examples/embed/task_test.go)，按契约版本更新 ID，并让检查函数返回所有缺项。
+
+自然结束时，原命令回执、`task/checked` 判定和可能的下一条命令在同一批次提交。首轮首次满足第 1 项时，`added` 为 `[1]`。重复恢复该条件不计为新进展。轮号、回执或反馈不一致时拒绝回放。轮间暂停保留待领取的命令，`ReplayView.PendingGoalRound()` 返回可用于 `CancelPaused` 的目标。每次尝试的预留、派发记录、响应开始、估算和结算均来自原账本。游标仍使用事件序号。
+
+[独立构建检查](../standalone.md)会用支持普通任务的旧版验证回放和续写。旧程序遇到目标事件会停止。回退时保留兼容的读写程序，或恢复升级前的完整备份并另开会话。不要删改已提交的事件或配置摘要。
+
 <a id="loop-hooks"></a>
 ## 循环生命周期回调
 

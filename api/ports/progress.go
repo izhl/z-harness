@@ -10,11 +10,13 @@ type ProgressPage struct {
 // Progress omits input, arguments, tool output and control references.
 // Text contains committed assistant frames only. An attempt may still fail.
 type Progress struct {
-	Seq    EventSeq  `json:"seq"`
-	Type   string    `json:"type"`
-	Text   string    `json:"text,omitempty"`
-	Status Status    `json:"status,omitempty"`
-	Mode   InputMode `json:"mode,omitempty"`
-	Tool   string    `json:"tool,omitempty"`
-	Code   string    `json:"code,omitempty"`
+	Round      int       `json:"round,omitempty"`
+	RoundSteps int       `json:"round_steps,omitempty"`
+	Seq        EventSeq  `json:"seq"`
+	Type       string    `json:"type"`
+	Text       string    `json:"text,omitempty"`
+	Status     Status    `json:"status,omitempty"`
+	Mode       InputMode `json:"mode,omitempty"`
+	Tool       string    `json:"tool,omitempty"`
+	Code       string    `json:"code,omitempty"`
 }

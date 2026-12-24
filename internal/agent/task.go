@@ -15,7 +15,7 @@ func (r *runtime) taskConfig() *event.TaskConfig {
 	if r.cfg.Task.ID == "" {
 		return nil
 	}
-	return &event.TaskConfig{ID: r.cfg.Task.ID, Steps: r.cfg.MaxSteps, Duration: int64(r.cfg.MaxTurnDuration)}
+	return &event.TaskConfig{ID: r.cfg.Task.ID, Steps: r.cfg.MaxSteps, Duration: int64(r.cfg.MaxTurnDuration), Goal: r.cfg.Task.Goal}
 }
 
 // Replay needs the contract ID but no adapter. Writable sessions must also
@@ -29,6 +29,11 @@ func (r *runtime) matchesTask(s *projection.State) bool {
 
 func (h *handle) taskExpired() bool {
 	return h.s.Task != nil && !h.r.now().Before(h.s.Task.Deadline)
+}
+
+func (h *handle) roundFull() bool {
+	t := h.s.Task
+	return t != nil && t.Goal != nil && t.Goal.RoundSteps >= t.Goal.MaxRoundSteps
 }
 
 func (h *handle) taskRemaining() time.Duration {
@@ -46,7 +51,7 @@ func (h *handle) assess(ctx context.Context) (a ports.TaskAssessment) {
 		return a
 	}
 	defer func() {
-		if recover() != nil || !event.ValidAssessment(a) {
+		if recover() != nil || !h.s.ValidTaskAssessment(a) {
 			a = ports.TaskAssessment{Blocked: "invalid_assessment"}
 		}
 	}()
@@ -79,9 +84,16 @@ func (h *handle) checkStop(batch []ports.SessionEvent, a ports.TaskAssessment) [
 	if h.taskExpired() {
 		a.Blocked = "deadline"
 	}
-	decision := s.DecideTask(a)
-	if decision.Status == "continue" {
-		decision.Next = ports.CommandID(rand.Text())
+	decision := s.DecideTask(a, h.r.cfg.Task.PauseAfterRound)
+	if decision.Status == "continue" || decision.Status == "paused" {
+		// Future tool output is unknown. Require room for two requests
+		// at the current quote, then check the real wire on every step.
+		if s.Task.Goal != nil && !h.roomForRound() {
+			a.Blocked = "budget_exceeded"
+			decision = s.DecideTask(a, false)
+		} else {
+			decision.Next = ports.CommandID(rand.Text())
+		}
 	}
 	batch = append(batch, event.New("task/checked", event.Data{Decision: &decision, Reason: a.Blocked, Digest: s.TaskAnchor(a)}))
 	if decision.Next != "" {
@@ -89,4 +101,11 @@ func (h *handle) checkStop(batch []ports.SessionEvent, a ports.TaskAssessment) [
 		batch = append(batch, event.New("command/accepted", event.Data{Command: decision.Next, Input: &input, Source: s.Subject, Untrusted: true, Digest: event.Digest([]any{"inject", input})}))
 	}
 	return batch
+}
+
+func (h *handle) roomForRound() bool {
+	reserved := h.s.Reservation
+	out := int64(h.r.cfg.MaxTokens)
+	_, cost, ok := event.Totals(reserved-out, out, h.r.cfg.Price)
+	return ok && h.budget().Exceeded(2*reserved, 2*cost) == ""
 }

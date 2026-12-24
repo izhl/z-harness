@@ -85,6 +85,8 @@ Use [`harness code`](docs/coding.md) to opt into a workspace session. The model 
 
 Use [`harness code --require read:input.txt --require write:result.txt`](docs/coding.md#required-reads-and-writes) to check the current files against committed operations. Look for `completion.status` in the report. Missing evidence can trigger up to two bounded follow-ups. Repeat the ordered conditions on recovery and replay.
 
+Add [`--goal`](docs/coding.md#coding-goals) in a fresh session to continue across separately receipted rounds while new requirements are met. Add `--require read:result.txt` to require a final read-back. Use `--pause-after-round` to inspect the next queued round before resuming.
+
 Add [`--hook-trace`](docs/coding.md#loop-hooks) to trace live dispatch and settlement on stderr. Start with `--hook-read-only` to veto writes, edits and Go tests even after approval. Keep that restriction through recovery. Go applications can [combine trusted callbacks](examples/embed/hooks_test.go) in `api.Options.Hooks`.
 
 Add [`--correct-truncated`](docs/coding.md#incomplete-tool-calls) to `harness code` to allow one extra model step per turn when an output limit cuts off tool arguments. The CLI discards the whole batch. Review any replacement proposal separately. Repeat the flag on approval and resume.

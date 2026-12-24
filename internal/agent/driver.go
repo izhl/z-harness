@@ -76,6 +76,9 @@ func (h *handle) run(ctx context.Context, approvalDeadline time.Time) (err error
 				}
 				return ports.ErrLimit
 			}
+			if h.roundFull() {
+				return errors.Join(ports.ErrLimit, taskFailure("round_step_limit"))
+			}
 			if err = h.claim(ctx); err != nil {
 				return err
 			}

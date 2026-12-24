@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	core "github.com/izhl/z-harness"
 	"github.com/izhl/z-harness/api"
@@ -26,9 +27,10 @@ harness run --session ID --prompt TEXT (--offline | --endpoint URL --model NAME)
 harness code --workspace DIR --dir STATE --session ID --endpoint URL --model NAME
   [--action start|pending|approve|reject|cancel|resume|verify] [--prompt TEXT] [--token ID]
   [--require read:PATH | --require write:PATH] [--hook-trace] [--hook-read-only] [--stream | --live]
+  [--goal [--goal-rounds N] [--goal-round-steps N] [--goal-steps N] [--goal-timeout DURATION] [--pause-after-round]]
   [--auto-compact [--context-tokens N]] [--repeat-reminder] [--correct-truncated] [--go-test] [--token-budget N --byte-upper-bound] [--conclusion RESULT --evidence ID]
 harness resume --session ID (--offline | --endpoint URL --model NAME) [--prompt TEXT]
-harness replay --session ID [--after SEQ] [--workspace DIR --require KIND:PATH ...]
+harness replay --session ID [--after SEQ] [--workspace DIR [--goal] --require KIND:PATH ...]
 run, code and resume: --live enables SSE and interactive commands on stdin (progress on stderr).
 resume and code --action resume: --after SEQ selects a progress suffix.
 harness fork --session ID --through SEQ [--command ID] [--offline | --endpoint URL --model NAME]
@@ -37,6 +39,9 @@ resume 恢复时须使用同一模型配置，省略 --prompt 仅恢复并读取
 Ctrl+C 请求取消本轮并关闭运行时。replay 仅解密读取，不能传模型参数。`
 
 type codeOptions struct {
+	goal, pauseAfterRound                          bool
+	rounds, roundSteps, steps                      int
+	goalTimeout                                    time.Duration
 	requirements                                   []string
 	readOnly                                       bool
 	live                                           *console
@@ -74,6 +79,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 	var hookTrace, hookReadOnly bool
 	var contextTokens int
 	if mode == "code" || mode == "replay" {
+		fs.BoolVar(&coding.goal, "goal", false, "Drive bounded rounds for one ordered set of required operations")
 		fs.Func("require", "Require a recorded read:PATH or write:PATH (repeat in order, up to 16)", func(value string) error {
 			if len(coding.requirements) >= 16 || len(value) > 518 {
 				return ports.ErrConfig
@@ -84,6 +90,11 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 		fs.StringVar(&coding.workspace, "workspace", "", "Existing workspace separate from state")
 	}
 	if mode == "code" {
+		fs.IntVar(&coding.rounds, "goal-rounds", 8, "Maximum rounds per goal (1-16)")
+		fs.IntVar(&coding.roundSteps, "goal-round-steps", 6, "Maximum model steps per goal round (2-25)")
+		fs.IntVar(&coding.steps, "goal-steps", 24, "Maximum total model steps per goal (2-25)")
+		fs.DurationVar(&coding.goalTimeout, "goal-timeout", 15*time.Minute, "Absolute goal duration including pauses (positive, at most 30m)")
+		fs.BoolVar(&coding.pauseAfterRound, "pause-after-round", false, "Leave the next eligible goal round queued for resume")
 		fs.BoolVar(&hookTrace, "hook-trace", false, "Write best-effort lifecycle JSON lines to stderr (no inputs or results)")
 		fs.BoolVar(&hookReadOnly, "hook-read-only", false, "Veto write, edit and go_test after approval (repeat for all writable operations)")
 		fs.BoolVar(&autoCompact, "auto-compact", false, "Summarize older history locally and allow one smaller request after a window rejection (extra usage, repeat flags on resume and approval)")
@@ -139,6 +150,20 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 	}
 	if fs.NArg() != 0 || *dir == "" {
 		return ports.ErrConfig
+	}
+	if coding.goal {
+		if len(coding.requirements) == 0 || coding.goTest || coding.action == "resume" && *text != "" {
+			return ports.ErrConfig
+		}
+	} else {
+		fs.Visit(func(f *flag.Flag) {
+			if strings.HasPrefix(f.Name, "goal-") || f.Name == "pause-after-round" {
+				err = ports.ErrConfig
+			}
+		})
+		if err != nil {
+			return err
+		}
 	}
 	if after != nil && (mode != "replay" && mode != "resume" && !(mode == "code" && coding.action == "resume") || *text != "" || *command != "") {
 		return ports.ErrConfig

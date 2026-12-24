@@ -2,6 +2,7 @@ package projection
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"time"
 
@@ -35,9 +36,20 @@ func progressed(before, now []ports.TaskItem) bool {
 
 // DecideTask applies the same limits when constructing and reading a stop.
 // Only the host can assess external evidence. Replay never calls it.
-func (s *State) DecideTask(a ports.TaskAssessment) ports.TaskDecision {
+func (s *State) DecideTask(a ports.TaskAssessment, pause bool) ports.TaskDecision {
 	t := s.Task
 	d := ports.TaskDecision{Task: t.ID, Turn: s.Turn, Steps: t.Steps, Missing: a.Missing, Status: "blocked"}
+	g := t.Goal
+	if g != nil {
+		d.Round, d.RoundSteps = g.Round, g.RoundSteps
+		if a.Blocked == "" {
+			for number := 1; number <= g.Items; number++ {
+				if !slices.Contains(g.Reached, number) && !slices.ContainsFunc(a.Missing, func(i ports.TaskItem) bool { return i.Number == number }) {
+					d.Added = append(d.Added, number)
+				}
+			}
+		}
+	}
 	switch {
 	case a.Blocked != "":
 		d.Reason = a.Blocked
@@ -45,16 +57,28 @@ func (s *State) DecideTask(a ports.TaskAssessment) ports.TaskDecision {
 		d.Status, d.Reason = "completed", "satisfied"
 	case len(s.Inbox) != 0:
 		d.Reason = "follow_up_queued"
-	case t.Feedback >= 2:
+	case g != nil && len(d.Added) == 0:
+		d.Reason = "no_progress"
+	case g != nil && g.Round >= g.MaxRounds:
+		d.Reason = "round_limit"
+	case g == nil && t.Feedback >= 2:
 		d.Reason = "feedback_limit"
-	case t.Feedback > 0 && !progressed(s.lastCheck().Missing, a.Missing):
+	case g == nil && t.Feedback > 0 && !progressed(s.lastCheck().Missing, a.Missing):
 		d.Reason = "no_progress"
 	case t.Limit-t.Steps < 2:
 		d.Reason = "step_limit"
+	case g != nil && pause:
+		d.Status, d.Reason = "paused", "round_boundary"
 	default:
 		d.Status, d.Reason = "continue", "missing"
 	}
 	return d
+}
+
+// ValidTaskAssessment rejects ordinals outside the bound contract.
+func (s *State) ValidTaskAssessment(a ports.TaskAssessment) bool {
+	return event.ValidAssessment(a) && (s.Task.Goal == nil || len(a.Missing) == 0 ||
+		a.Missing[len(a.Missing)-1].Number <= s.Task.Goal.Items)
 }
 
 // TaskAnchor binds the verdict to the original inputs, tool history and
@@ -112,11 +136,11 @@ func (s *State) validTaskBatch(batch []ports.EventEnvelope) bool {
 				return false
 			}
 			a := ports.TaskAssessment{Missing: d.Decision.Missing, Blocked: d.Reason}
-			if !event.ValidAssessment(a) || d.Digest != s.TaskAnchor(a) {
+			if !s.ValidTaskAssessment(a) || d.Digest != s.TaskAnchor(a) {
 				return false
 			}
-			want := s.DecideTask(a)
-			if want.Status == "continue" {
+			want := s.DecideTask(a, d.Decision.Status == "paused")
+			if want.Status == "continue" || want.Status == "paused" {
 				want.Next = d.Decision.Next
 				if want.Next == "" || i+2 != len(batch) || batch[i+1].Type != "command/accepted" {
 					return false
@@ -148,20 +172,36 @@ func (s *State) startTask(d event.Data) bool {
 			return false
 		}
 		s.Task.Turn = d.Command
+		if g := s.Task.Goal; g != nil {
+			if g.Round >= g.MaxRounds || s.Task.Limit-s.Task.Steps < 2 {
+				return false
+			}
+			g.Round++
+			g.RoundSteps = 0
+		}
 		return true
 	}
 	if d.Deadline <= 0 {
 		return false
 	}
+	if s.Task != nil && s.Task.Goal != nil {
+		s.PastGoals = append(s.PastGoals, *s.Task)
+	}
 	s.Task = &ports.TaskProgress{ID: d.Command, Turn: d.Command, Start: len(s.Messages), Deadline: time.Unix(0, d.Deadline).UTC(), Limit: s.TaskConfig.Steps}
+	if s.TaskConfig.ValidGoal() {
+		s.Task.Goal = &ports.GoalProgress{GoalLimits: s.TaskConfig.Goal, Round: 1}
+	}
 	return true
 }
 
 // Track only committed facts. In particular a tool result must still have
 // its own declaration, policy decision, dispatch and matching outcome.
 func (s *State) taskEvent(kind string, d event.Data) error {
-	if kind == "task/configured" {
+	if kind == "task/configured" || kind == "goal/configured" {
 		if s.TaskConfig != nil || s.LastSeq != 1 || d.Task == nil || d.Task.ID == "" || d.Task.Steps < 1 || d.Task.Steps > 1024 || d.Task.Duration <= 0 {
+			return ports.ErrCorrupt
+		}
+		if kind == "goal/configured" && !d.Task.ValidGoal() || kind == "task/configured" && d.Task.Goal != (ports.GoalLimits{}) {
 			return ports.ErrCorrupt
 		}
 		s.TaskConfig = d.Task
@@ -192,6 +232,9 @@ func (s *State) taskEvent(kind string, d event.Data) error {
 			return ports.ErrCorrupt
 		}
 		s.TaskHistory = append(s.TaskHistory, *d.Decision)
+		if g := t.Goal; g != nil {
+			g.Reached = append(g.Reached, d.Decision.Added...)
+		}
 		if d.Decision.Next != "" {
 			t.Feedback++
 		}
@@ -204,6 +247,12 @@ func (s *State) taskEvent(kind string, d event.Data) error {
 			return ports.ErrCorrupt
 		}
 		t.Steps++
+		if g := t.Goal; g != nil {
+			if g.RoundSteps >= g.MaxRoundSteps {
+				return ports.ErrCorrupt
+			}
+			g.RoundSteps++
+		}
 	case "step/ended":
 		switch d.Code {
 		case event.CorrectionCode:
@@ -221,8 +270,12 @@ func (s *State) taskEvent(kind string, d event.Data) error {
 		if n := len(t.Attempts); n > 0 && t.Attempts[n-1].Step >= t.Steps {
 			return ports.ErrCorrupt
 		}
-		t.Attempts = append(t.Attempts, ports.TaskAttempt{Step: t.Steps, Reserved: d.Tokens})
-	case "request/dispatched", "request/usage-recorded", "request/attempt-ended":
+		attempt := ports.TaskAttempt{Step: t.Steps, Reserved: d.Tokens}
+		if t.Goal != nil {
+			attempt.Round, attempt.Cost = t.Goal.Round, "unknown"
+		}
+		t.Attempts = append(t.Attempts, attempt)
+	case "request/dispatched", "request/response-started", "request/usage-recorded", "budget/settled", "request/attempt-ended":
 		if len(t.Attempts) == 0 {
 			return ports.ErrCorrupt
 		}
@@ -230,6 +283,15 @@ func (s *State) taskEvent(kind string, d event.Data) error {
 		switch kind {
 		case "request/dispatched":
 			attempt.Dispatched = true
+		case "request/response-started":
+			attempt.ResponseStarted = t.Goal != nil
+		case "budget/settled":
+			if t.Goal != nil {
+				attempt.Settled, attempt.Charged = true, d.Tokens
+				if price := s.Frozen.Price; price != nil && price.Currency != "" {
+					attempt.Cost = fmt.Sprintf("%d micro-%s", d.Cost, price.Currency)
+				}
+			}
 		case "request/usage-recorded":
 			if d.Estimated {
 				attempt.Estimated = d.Tokens
