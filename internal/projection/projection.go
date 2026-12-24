@@ -13,6 +13,7 @@ import (
 )
 
 type Dispatch struct {
+	Seq        ports.EventSeq
 	Reference  string
 	Effect     ports.EffectClass
 	comparable bool
@@ -72,7 +73,8 @@ type State struct {
 	SentCalls         map[string]Dispatch
 	Outcomes          map[string]ports.Message
 	OutcomeCodes      map[string]string
-	Declared          map[string]bool
+	Declared          map[string]ports.EventSeq
+	turnSeq, modelSeq ports.EventSeq
 	Approvals         map[string]*ports.Approval
 	VerificationCalls map[string]ports.ToolCall
 	PendingBudget     ports.AttemptID
@@ -166,7 +168,7 @@ func (s *State) load(ctx context.Context, log ports.SessionLog, through ports.Ev
 					return nil, ports.ErrCorrupt
 				}
 				entry := ports.SessionEvent{Type: e.Type, Payload: e.Payload}
-				if err := s.apply(entry, progress); err != nil {
+				if err := s.apply(entry, progress, nil); err != nil {
 					if errors.Is(err, ports.ErrCorrupt) {
 						return nil, errors.Join(ports.ErrManualRepair, err)
 					}
@@ -225,7 +227,7 @@ func (s *State) matchesCall(c *ports.ToolCall) bool {
 
 func (s *State) validOutcome(d event.Data) bool {
 	m := d.Message
-	if m == nil || m.Role != "tool" || len(m.ToolCalls) > 0 || s.Outcomes == nil || !s.Declared[m.ToolCallID] || s.openCall(m.ToolCallID) == nil || s.Outcomes[m.ToolCallID].Role != "" {
+	if m == nil || m.Role != "tool" || len(m.ToolCalls) > 0 || s.Outcomes == nil || s.Declared[m.ToolCallID] == 0 || s.openCall(m.ToolCallID) == nil || s.Outcomes[m.ToolCallID].Role != "" {
 		return false
 	}
 	sent, dispatched := s.SentCalls[m.ToolCallID]
@@ -248,10 +250,16 @@ func (s *State) validOutcome(d event.Data) bool {
 
 // Apply 只由单写者调用。未知事件和非法配对不得静默跳过。
 func (s *State) Apply(e ports.SessionEvent) error {
-	return s.apply(e, nil)
+	return s.apply(e, nil, nil)
 }
 
-func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
+// ApplyLive projects one newly appended event and optionally returns its
+// lifecycle boundary. Reading history only reconstructs the sequence anchors.
+func (s *State) ApplyLive(e ports.SessionEvent, hook *ports.HookEvent) error {
+	return s.apply(e, nil, hook)
+}
+
+func (s *State) apply(e ports.SessionEvent, progress *progressLog, hook *ports.HookEvent) error {
 	var d event.Data
 	if json.Unmarshal(e.Payload, &d) != nil || (s.LastSeq == 0 && e.Type != "session/created") {
 		return ports.ErrCorrupt
@@ -324,6 +332,7 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 		if s.Turn != "" || s.Status == ports.NeedsVerification || s.Receipts[d.Command].Ack != "accepted" {
 			return ports.ErrCorrupt
 		}
+		s.turnSeq, s.modelSeq = seq, 0
 		s.Turn, s.Status, s.Step = d.Command, ports.Running, 0
 		s.repeat = repeatRun{}
 		s.Correction = nil
@@ -345,6 +354,7 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 		if s.Turn == "" || !s.inputAccepted || s.StepOpen || d.Step != s.Step+1 {
 			return ports.ErrCorrupt
 		}
+		s.modelSeq = 0
 		s.Step, s.StepOpen, s.Continue = d.Step, true, false
 		if s.Correction != nil {
 			s.Correction.Steps = d.Step
@@ -416,7 +426,7 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 			s.SentCalls = make(map[string]Dispatch)
 			s.Outcomes = make(map[string]ports.Message)
 			s.OutcomeCodes = make(map[string]string)
-			s.Declared = make(map[string]bool)
+			s.Declared = make(map[string]ports.EventSeq)
 			s.decisions = make(map[string]string)
 		}
 		s.addMessage(*d.Message, seq)
@@ -505,6 +515,7 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 		if s.Attempt != "" || d.Attempt == "" || d.Attempt != s.reservedAttempt || !json.Valid(d.Wire) || event.Hash(d.Wire) != d.Digest {
 			return ports.ErrCorrupt
 		}
+		s.modelSeq = 0
 		s.Attempt, s.Sent = d.Attempt, false
 		s.wireDigest = d.Digest
 		s.Attempts++
@@ -514,6 +525,7 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 		if s.Sent || s.Attempt == "" || d.Attempt != s.Attempt || d.Digest != s.wireDigest {
 			return ports.ErrCorrupt
 		}
+		s.modelSeq = seq
 		s.Sent = true
 		s.repeat.notice.Threshold = 0
 	case "request/response-started":
@@ -605,10 +617,10 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 			return ports.ErrCorrupt
 		}
 	case "tool/call-declared":
-		if !s.matchesCall(d.Call) || s.Declared[d.Call.ID] {
+		if !s.matchesCall(d.Call) || s.Declared[d.Call.ID] != 0 {
 			return ports.ErrCorrupt
 		}
-		s.Declared[d.Call.ID] = true
+		s.Declared[d.Call.ID] = seq
 	case "tool/dispatch-recorded":
 		if !s.matchesCall(d.Call) || !s.canDispatch(d.Call.ID) || s.SentCalls == nil || s.SentCalls[d.Call.ID].Reference != "" || s.Outcomes[d.Call.ID].Role != "" || s.Pending != nil ||
 			d.Reference == "" ||
@@ -620,7 +632,7 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 				return ports.ErrCorrupt
 			}
 		}
-		s.SentCalls[d.Call.ID] = Dispatch{Reference: d.Reference, Effect: d.Effect}
+		s.SentCalls[d.Call.ID] = Dispatch{Seq: seq, Reference: d.Reference, Effect: d.Effect}
 	case "tool/outcome-recorded":
 		if !s.validOutcome(d) || !s.recordResult(d) {
 			return ports.ErrCorrupt
@@ -667,5 +679,8 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 		return ports.ErrUnknownEvent
 	}
 	s.LastSeq = seq
+	if hook != nil {
+		*hook = s.committedHook(e.Type, d)
+	}
 	return nil
 }

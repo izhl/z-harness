@@ -153,7 +153,7 @@ func (s *State) resolveApproval(d event.Data) bool {
 func (s *State) canDispatch(id string) bool {
 	switch s.decisions[id] {
 	case "", "approved", "allowed":
-		return s.Status == ports.Running && s.Declared[id]
+		return s.Status == ports.Running && s.Declared[id] != 0
 	}
 	return false
 }
@@ -177,7 +177,7 @@ func (s *State) recordDecision(d event.Data) bool {
 		if d.Call == nil {
 			return true // 非工具策略
 		}
-		if !s.matchesCall(d.Call) || !s.Declared[d.Call.ID] || s.decisions[d.Call.ID] != "" && d.Result != "denied" {
+		if !s.matchesCall(d.Call) || s.Declared[d.Call.ID] == 0 || s.decisions[d.Call.ID] != "" && d.Result != "denied" {
 			return false
 		}
 		s.decisions[d.Call.ID] = d.Result

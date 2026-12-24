@@ -130,8 +130,16 @@ func (h *handle) write(ctx context.Context, release bool, events ...ports.Sessio
 			if e.Type == "request/dispatched" {
 				repeat = h.s.PendingRepeat()
 			}
-			if err = h.s.Apply(e); err != nil {
+			var hook ports.HookEvent
+			var point *ports.HookEvent
+			if h.r.hooks.queue != nil {
+				point = &hook
+			}
+			if err = h.s.ApplyLive(e, point); err != nil {
 				break
+			}
+			if hook.Stage != "" {
+				h.r.hooks.emit(hook)
 			}
 			if observer := h.r.cfg.Observer; observer != nil {
 				notify(observer, ports.Observation{TenantID: h.s.TenantID, SessionID: h.s.SessionID, Seq: h.s.LastSeq, Type: e.Type, Tokens: h.s.ChargedTokens, Duration: time.Duration(h.s.ActiveNS), Repeat: repeat})

@@ -32,6 +32,12 @@ func cutBatch(stream bool) string {
 
 func (s *scenario) process(binary string, ok bool, args ...string) codeReport {
 	s.t.Helper()
+	report, _ := s.processTrace(binary, ok, args...)
+	return report
+}
+
+func (s *scenario) processTrace(binary string, ok bool, args ...string) (codeReport, string) {
+	s.t.Helper()
 	var out, stderr bytes.Buffer
 	cmd := exec.CommandContext(s.t.Context(), binary, append(s.flags, args...)...)
 	cmd.Stdout, cmd.Stderr = &out, &stderr
@@ -41,7 +47,7 @@ func (s *scenario) process(binary string, ok bool, args ...string) codeReport {
 		strings.Contains(out.String()+stderr.String(), "HIDDEN") {
 		s.t.Fatalf("unexpected CLI result %v, status %s", err, report.Status)
 	}
-	return report
+	return report, stderr.String()
 }
 
 func TestCorrectionCLI(t *testing.T) {
@@ -236,7 +242,7 @@ func correctionRepair(t *testing.T, compact bool) {
 	s.flags = append(s.flags, "--correct-truncated", "--repeat-reminder")
 	if compact {
 		writeFixture(t, s.work, "math.go", fixtureSource+strings.Repeat("// local background\n", 200))
-		s.flags = append(s.flags, "--auto-compact", "--context-tokens", "2048")
+		s.flags = append(s.flags, "--auto-compact", "--context-tokens", "2048", "--hook-trace")
 	}
 	binary := buildCLI(t)
 	if runtime.GOOS != "darwin" {
@@ -246,12 +252,26 @@ func correctionRepair(t *testing.T, compact bool) {
 		}
 		return
 	}
-	r := s.process(binary, true, "--prompt", "repair")
+	var trace strings.Builder
+	run := func(args ...string) codeReport {
+		r, diag := s.processTrace(binary, true, args...)
+		trace.WriteString(diag)
+		return r
+	}
+	r := run("--prompt", "repair")
 	for _, name := range []string{"go_test", "edit", "go_test"} {
 		if len(r.Proposals) != 1 || r.Proposals[0].Tool != name {
 			t.Fatal("expected proposal", name, r.Status, r.Repair)
 		}
-		r = s.process(binary, true, "--action", "approve", "--token", r.Proposals[0].Token)
+		r = run("--action", "approve", "--token", r.Proposals[0].Token)
+	}
+	if compact {
+		diag := trace.String()
+		for stage, count := range map[string]int{"turn.start": 1, "model.return": 6, "approval.resume": 3, "tool.return": 4, "result.commit": 4, "turn.end": 1} {
+			if strings.Count(diag, `"hook":"`+stage+`"`) != count {
+				t.Fatal("unexpected repair hook count", stage)
+			}
+		}
 	}
 	if r.Status != ports.Completed || r.Repair != "passed" || r.Steps != 6 || s.requests.Load() != 6 {
 		t.Fatal("wrong terminal", r.Status, r.Repair, r.Steps)

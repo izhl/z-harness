@@ -160,7 +160,7 @@ func (h *handle) closeTurn(ctx context.Context, status ports.Status, recovering 
 		status = ports.NeedsVerification
 	}
 	for _, c := range s.Calls {
-		if !s.Declared[c.ID] {
+		if s.Declared[c.ID] == 0 {
 			batch = append(batch, event.New("tool/call-declared", event.Data{Call: &c, Reason: "recovered"}))
 		}
 		m, ok := s.Outcomes[c.ID]

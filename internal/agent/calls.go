@@ -8,6 +8,7 @@ import (
 
 	"github.com/izhl/z-harness/api/ports"
 	"github.com/izhl/z-harness/internal/event"
+	"github.com/izhl/z-harness/internal/tools"
 )
 
 // planCalls 在任何派发之前检查整组。审批绑定不可变的调用组及会话配置。
@@ -216,7 +217,7 @@ func (h *handle) call(ctx context.Context, c ports.ToolCall, approvalDeadline ti
 			}
 			return ctx.Err()
 		}
-		m.Content, err = h.r.registry.ExecuteWithKey(ctx, s.TenantID, s.SessionID, c, approved, key, guard)
+		m.Content, err = h.invokeTool(ctx, c, spec, approved, key, guard)
 		if selectResult := h.r.cfg.RepeatReminder; err == nil && spec.Class == ports.ReadOnly && selectResult != nil {
 			outcome.Comparable = comparableResult(selectResult, c.Name, m.Content)
 		}
@@ -242,6 +243,36 @@ func (h *handle) call(ctx context.Context, c ports.ToolCall, approvalDeadline ti
 		return "", ports.ErrUnverified
 	}
 	return m.Content, nil
+}
+
+// invokeTool runs outside the writer lock. A decision can only veto the
+// intent. The registry still checks policy, approval and the final guard.
+func (h *handle) invokeTool(ctx context.Context, c ports.ToolCall, spec ports.ToolSpec, approved bool, key string, guard func(context.Context) error) (string, error) {
+	s := h.s
+	hooks := &h.r.hooks
+	if !hooks.enabled() {
+		return h.r.registry.ExecuteWithKey(ctx, s.TenantID, s.SessionID, c, approved, key, guard, nil)
+	}
+	h.mu.Lock()
+	point := s.DispatchHook(c.ID)
+	h.mu.Unlock()
+	point.Tool = spec.Definition.Name
+	if err := hooks.before(ctx, point); err != nil {
+		point.Stage, point.Code = ports.HookToolBlocked, "hook_denied"
+		hooks.emit(point)
+		return "", ports.ErrDenied
+	}
+	invocation := tools.Invocation{OnReturn: func() {
+		point.Stage = ports.HookToolReturn
+		hooks.emit(point)
+	}}
+	result, err := h.r.registry.ExecuteWithKey(ctx, s.TenantID, s.SessionID, c, approved, key, guard, &invocation)
+	if !invocation.Entered {
+		point.Stage, point.Code = ports.HookToolBlocked, "denied"
+		hooks.emit(point)
+		return "", ports.ErrDenied
+	}
+	return result, err
 }
 
 // A broken selector cannot invalidate an operation that already finished.

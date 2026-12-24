@@ -186,6 +186,11 @@ func TestToolRepairWithoutRedispatch(t *testing.T) {
 				}
 				return es
 			})
+			var trace []ports.HookStage
+			cfg.Hooks = []ports.LoopHook{{Observe: func(_ context.Context, e ports.HookEvent) error {
+				trace = append(trace, e.Stage)
+				return nil
+			}}}
 			r, err := agent.New(cfg)
 			if err != nil {
 				t.Fatal(err)
@@ -195,6 +200,12 @@ func TestToolRepairWithoutRedispatch(t *testing.T) {
 				t.Fatal(err)
 			}
 			v := view(t, r)
+			if err := r.Close(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(trace, ports.HookToolBefore) || slices.Contains(trace, ports.HookToolReturn) || slices.Contains(trace, ports.HookTurnStart) || slices.Contains(trace, ports.HookResultCommit) != (at != "tool/result-committed") {
+				t.Fatal("recovery replayed a callback or missed a new result", trace)
+			}
 			want := "value"
 			if at == "tool/call-declared" {
 				want = "not_dispatched"

@@ -27,6 +27,7 @@ type consoleProcess struct {
 	in    io.WriteCloser
 	out   bytes.Buffer
 	lines chan string
+	trace []ports.HookEvent
 }
 
 func buildCLI(t *testing.T) string {
@@ -98,6 +99,7 @@ func (p *consoleProcess) until(fragment string) string {
 			if strings.Contains(line, "HIDDEN") || strings.Contains(line, "WARNING: DATA RACE") {
 				p.t.Fatal("private data in console")
 			}
+			p.captureHook(line)
 			if strings.Contains(line, fragment) {
 				return line
 			}
@@ -107,10 +109,21 @@ func (p *consoleProcess) until(fragment string) string {
 	}
 }
 
+func (p *consoleProcess) captureHook(line string) {
+	if strings.HasPrefix(line, `{"hook":`) {
+		var e ports.HookEvent
+		if json.Unmarshal([]byte(line), &e) != nil {
+			p.t.Fatal("malformed hook trace")
+		}
+		p.trace = append(p.trace, e)
+	}
+}
+
 func (p *consoleProcess) finish(ok bool) {
 	p.t.Helper()
 	p.in.Close()
 	for line := range p.lines {
+		p.captureHook(line)
 		if strings.Contains(line, "HIDDEN") || strings.Contains(line, "WARNING: DATA RACE") {
 			p.t.Fatal("private data in console")
 		}

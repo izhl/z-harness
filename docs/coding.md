@@ -41,6 +41,26 @@ coding_session --action cancel --token 'cancel_token from the paused turn'
 - The group has a ten-minute deadline. A stale or invalid target cannot be approved. Reject it or cancel the turn. A change detected after approval also prevents the operation. Ask the model to read again in a fresh step.
 - Ctrl+C requests shutdown of active work. Completed changes remain in place. After an interrupt or lost response, inspect `pending` and use `coding_session --action resume` to recover, settle an expired group or finish a recorded handoff. Resume can run previously approved work. For a new turn, use `coding_session --action resume --prompt 'Read example.go again.'`.
 
+## Loop hooks
+
+Add `--hook-trace` to any `code` invocation for best-effort JSON lines on stderr. Look for the `hook` field among live progress and repeat notices. The regular report stays on stdout. This works with ordinary JSON responses, `--stream` and `--live`. Tracing can change between processes. A read-only `pending` or `replay` produces no hooks.
+
+Start a **new** session with `--hook-read-only` to deny `write`, `edit` and `go_test` even after approval. The registered `read` tool and approved `check` remain available. This setting still allows reads to reach the model, local state updates and usage charges. Keep the flag on every writable invocation, including approval, rejection, cancellation, verification and resume.
+
+```sh
+inspect_session() {
+  ./harness code --workspace "$work" --dir "$state" --session inspect-only \
+    --endpoint http://127.0.0.1:8080/v1/chat/completions --model local \
+    --hook-read-only --hook-trace "$@"
+}
+inspect_session --prompt 'Read example.go and suggest a change.'
+inspect_session --action pending
+```
+
+A user rejection yields `approval_rejected` without a tool dispatch. An approved write can reach `tool.before` and still produce `tool.blocked` with `code=hook_denied`. Its paired result is `denied`. In both cases the original function stays uncalled. Only native structured tool calls enter this path. Text that resembles a command has no authority.
+
+Go hosts can register [trusted in-process hooks](../api/ports/hooks.go) before `core.New`. Run the [offline example](../examples/embed/hooks_test.go) with `go test -run '^TestExternalHooks$' ./examples/embed`. See [ordering, timing and delivery limits](event-contract.md#loop-hooks) and [session binding](log-compatibility.md#loop-hooks).
+
 ## Local context summaries
 
 Start a new session with `--auto-compact`. The optional `--context-tokens` target defaults to 32768 and includes the output reservation. Use the same settings on subsequent invocations, including approval and resume. JSON, `--stream` and `--live` use the same policy.
