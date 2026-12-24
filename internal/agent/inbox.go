@@ -86,6 +86,9 @@ func (h *handle) runQueue(ctx context.Context, approvalDeadline time.Time, owner
 			close(ex.ownerDone)
 		}
 		current = h.followUp()
+		if current != "" && h.r.cfg.Task.PauseAfterRound && h.s.PendingGoalRound() == current {
+			current = ""
+		}
 		ex.cancel()
 		if err != nil || !h.available() || current == "" || h.begin(context.WithoutCancel(ctx), current) != nil {
 			// 领取判断和退出共用一次加锁，防止最后一项入队时错过自然结束。

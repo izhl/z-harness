@@ -21,6 +21,8 @@ Without `--live`, `--stream` continues to select the wire protocol alone. Plain 
 
 With [`code --auto-compact`](coding.md#local-context-summaries), retain the target when resuming. A `request/failed` progress event with code `local-summary/v1` marks the rejection that consumed the recovery allowance. Check the final status to learn whether the smaller request succeeded. Queued steering and follow-ups keep their normal boundaries.
 
+With [`code --goal`](coding.md#coding-goals), `task/checked` reports the round number, round steps and stop reason after the turn ends. Use `--pause-after-round` to exit with an eligible continuation queued. Inspect `pending` for its cancellation token or resume with the same ordered requirements. The goal deadline can shorten the approval window.
+
 With [`code --repeat-reminder`](coding.md#repeated-observations), stderr can also show a `TOOL_REPEAT` diagnostic for the first dispatch of a logical request. This process-local notice has no replay or cursor entry. Delivered `/steer` input starts a fresh count. A queued `/follow` does so when its turn begins.
 
 Add [`--correct-truncated`](coding.md#incomplete-tool-calls) to a new coding session and keep it on recovery. Progress shows `request/failed` with code `correct-truncated/v1` when a batch is discarded. Committed text remains visible by cursor, but the correction omits that interrupted prefix. A steering instruction stays in the current turn. A follow-up gets a new allowance after natural completion. A second truncation ends the turn with `TOOL_ARGS_TRUNCATED`.

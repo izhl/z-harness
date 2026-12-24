@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added opt-in [coding goals](docs/coding.md#coding-goals) with bounded rounds, a durable pause and independent command receipts. Existing tasks keep their follow-up policy. Goal sessions require a reader that understands [`goal/configured`](docs/log-compatibility.md#goal-rounds).
+
 - Added optional [coding task checks](docs/coding.md#required-reads-and-writes) and `api.Options.Task`. Checked sessions retain each turn receipt, record bounded feedback and recheck file evidence on replay. [New log events](docs/log-compatibility.md#task-checks) apply only to opted-in sessions.
 
 - Added optional [local context summaries](docs/context.md#local-summaries) through `ContextOptions.AutoCompactTokens` and `harness code --auto-compact`. A confirmed input window rejection can use one separately budgeted, smaller request. Existing sessions keep their original behavior.

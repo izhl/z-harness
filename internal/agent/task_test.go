@@ -121,3 +121,137 @@ func TestTaskBreakpoints(t *testing.T) {
 		})
 	}
 }
+
+func TestGoalBreakpoints(t *testing.T) {
+	var clock windowClock
+	veto := false
+	executed, checks := 0, 0
+	m := &streamModel{send: func(_ context.Context, n int, _ func(string) error) (ports.ModelResponse, error) {
+		if n == 1 {
+			return ports.ModelResponse{FinishReason: "tool_calls", ToolCalls: []ports.ToolCall{{ID: "r", Name: "read", Arguments: json.RawMessage("{}")}}, Usage: done.Usage}, nil
+		}
+		return done, nil
+	}}
+	cfg, store := setup(t, m)
+	cfg.Clock = &clock
+	cfg.MaxSteps, cfg.MaxTurnDuration = 4, 15*time.Minute
+	cfg.Policy = func(context.Context, ports.TenantID, ports.SessionID, ports.ToolCall) error { return nil }
+	cfg.Tools = []ports.ToolSpec{{Definition: ports.ToolDefinition{Name: "read", Schema: json.RawMessage(`{"type":"object"}`)}, Version: "1", Class: ports.ReadOnly, Execute: func(context.Context, json.RawMessage) (string, error) {
+		executed++
+		return "seen", nil
+	}}}
+	cfg.Hooks = []ports.LoopHook{{PolicyID: "guard/v1", Decide: func(_ context.Context, e ports.HookEvent) (ports.HookDecision, error) {
+		if veto && e.Stage == ports.HookModelBefore {
+			return ports.HookDeny, nil
+		}
+		return ports.HookAllow, nil
+	}}}
+	cfg.Task = ports.TaskPolicy{ID: "pair/v1", Goal: ports.GoalLimits{Items: 2, MaxRounds: 2, MaxRoundSteps: 2}, Check: func(_ context.Context, hist []ports.Message) ports.TaskAssessment {
+		checks++
+		missing := []ports.TaskItem{{Number: 1, Kind: "read"}, {Number: 2, Kind: "read"}}
+		if len(hist) >= 3 && hist[2].Role == "tool" && hist[2].Content == "seen" {
+			missing = missing[1:]
+		}
+		return ports.TaskAssessment{Missing: missing}
+	}}
+	_, h := open(t, cfg)
+	receipt, err := h.Inject(t.Context(), "work", ports.InboxEntry{Text: "read"})
+	if err != nil || m.attempts != 3 || executed != 1 || receipt.Status != ports.Completed {
+		t.Fatal("incorrect handoff", err)
+	}
+	history := groups(t, store)
+	for _, mode := range []string{"intent", "claim", "expired", "reserved", "sent", "veto", "wrong_receipt", "wrong_round", "wrong_added", "missing_intent", "wrong_item"} {
+		t.Run(mode, func(t *testing.T) {
+			veto = mode == "veto"
+			clock.expired.Store(mode == "expired")
+			kind, n := "task/checked", 1
+			switch mode {
+			case "claim":
+				kind, n = "turn/started", 2
+			case "reserved":
+				kind, n = "budget/reserved", 3
+			case "sent":
+				kind, n = "request/dispatched", 3
+			}
+			cfg := cfg
+			cfg.Log = cutOccurrence(t, history, kind, n, func(batch []ports.SessionEvent) []ports.SessionEvent {
+				if mode == "missing_intent" {
+					return batch[:len(batch)-1]
+				}
+				for i, e := range batch {
+					var d event.Data
+					if json.Unmarshal(e.Payload, &d) != nil {
+						t.Fatal("malformed fixture")
+					}
+					switch {
+					case mode == "wrong_receipt" && e.Type == "command/executed":
+						d.Result = "other"
+					case mode == "wrong_round" && d.Decision != nil:
+						d.Decision.Round++
+					case mode == "wrong_added" && d.Decision != nil:
+						d.Decision.Added = []int{2}
+					case mode == "wrong_item" && d.Decision != nil:
+						d.Decision.Missing[0].Number = 3
+					default:
+						continue
+					}
+					batch[i] = event.New(e.Type, d)
+				}
+				return batch
+			})
+			next, err := agent.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer next.Close(context.Background())
+			before, checked := m.attempts, checks
+			if !slices.Contains([]string{"intent", "claim", "expired", "reserved", "sent", "veto"}, mode) {
+				if _, err = next.Resume(t.Context(), "t", "s"); !errors.Is(err, ports.ErrCorrupt) || m.attempts != before || checks != checked {
+					t.Fatal("accepted damaged handoff", err)
+				}
+				return
+			}
+			if v := view(t, next); v.Receipts[receipt.ID] != receipt || checks != checked || m.attempts != before {
+				t.Fatal("replay invoked host or lost receipt")
+			}
+			for range 2 {
+				h, err := next.Resume(t.Context(), "t", "s")
+				if err != nil && !errors.Is(err, ports.ErrLimit) && !errors.Is(err, ports.ErrDenied) {
+					t.Fatal(err)
+				}
+				if h != nil {
+					if err = h.Dispose(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			v := view(t, next)
+			if executed != 1 || v.Task.Goal.Round != 2 || v.Task.Deadline.Unix() != 900 || v.Receipts["work"] != receipt || v.Task.Feedback != 1 || len(v.Inbox) != 0 {
+				t.Fatal("lost durable state")
+			}
+			if mode == "intent" || mode == "claim" {
+				if m.attempts != before+1 || v.Task.Steps != 3 || v.TaskHistory[1].Reason != "no_progress" {
+					t.Fatal("lost or repeated command")
+				}
+				return
+			}
+			if m.attempts != before || len(v.TaskHistory) != 1 || v.Status == ports.Completed {
+				t.Fatal("unexpected retry")
+			}
+			switch mode {
+			case "expired":
+				if v.Task.Steps != 2 || v.Task.Failure != "deadline" {
+					t.Fatal("deadline refreshed")
+				}
+			case "reserved":
+				if a := v.Task.Attempts[2]; a.Dispatched || !a.Settled || a.Charged != 0 || a.Estimated != 0 {
+					t.Fatal("unsent reservation charged")
+				}
+			case "sent", "veto":
+				if a := v.Task.Attempts[2]; !a.Dispatched || a.ResponseStarted || !a.Settled || a.Estimated != a.Reserved || a.Charged != a.Reserved {
+					t.Fatal("missing conservative charge")
+				}
+			}
+		})
+	}
+}

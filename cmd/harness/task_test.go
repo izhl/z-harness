@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	core "github.com/izhl/z-harness"
 	"github.com/izhl/z-harness/api/ports"
@@ -475,7 +476,7 @@ func TestTaskEvidence(t *testing.T) {
 
 func TestTaskApprovalRecovery(t *testing.T) {
 	const crash = 76
-	if args := flag.Args(); len(args) == 6 && args[0] == "lose-receipt" {
+	if args := flag.Args(); len(args) == 7 && args[0] == "lose-receipt" {
 		s := &scenario{work: args[1], dir: args[2], endpoint: args[3]}
 		cfg := s.config()
 		cfg.HTTP.Stream = args[4] == "true"
@@ -486,6 +487,9 @@ func TestTaskApprovalRecovery(t *testing.T) {
 		defer w.close()
 		w.configure(&cfg, "sample")
 		o := codeOptions{action: "approve", token: args[5], requirements: []string{"write:new.go"}}
+		if args[6] == "goal_unknown" {
+			o.goal, o.rounds, o.roundSteps, o.steps, o.goalTimeout = true, 8, 6, 24, 15*time.Minute
+		}
 		if err = w.enableChecks(&cfg, o); err != nil {
 			t.Fatal(err)
 		}
@@ -526,10 +530,13 @@ func TestTaskApprovalRecovery(t *testing.T) {
 		t.Fatal("expected crash", err)
 	}
 	binary := buildCLI(t)
-	args := []string{"--require", "write:new.go"}
 	for _, stream := range []bool{false, true} {
-		for _, mode := range []string{"expired", "unknown"} {
+		for _, mode := range []string{"expired", "unknown", "goal_unknown"} {
 			t.Run(fmt.Sprintf("%t/%s", stream, mode), func(t *testing.T) {
+				args := []string{"--require", "write:new.go"}
+				if mode == "goal_unknown" {
+					args = append([]string{"--goal"}, args...)
+				}
 				batch := calls
 				if stream {
 					batch = streamCalls
@@ -565,7 +572,7 @@ func TestTaskApprovalRecovery(t *testing.T) {
 					}
 				} else {
 					p := s.process(binary, true, "--prompt", "create")
-					child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTaskApprovalRecovery$", "--", "lose-receipt", s.work, s.dir, s.endpoint, strconv.FormatBool(stream), p.Proposals[0].Token)
+					child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTaskApprovalRecovery$", "--", "lose-receipt", s.work, s.dir, s.endpoint, strconv.FormatBool(stream), p.Proposals[0].Token, mode)
 					var exit *exec.ExitError
 					if err := child.Run(); !errors.As(err, &exit) || exit.ExitCode() != crash {
 						t.Fatal("crash fixture failed", err)

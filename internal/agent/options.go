@@ -107,6 +107,9 @@ func extension(o api.Options) string {
 	}
 	if o.Task.ID != "" {
 		fields = append(fields, "task/v1", o.Task.ID)
+		if o.Task.Goal != (ports.GoalLimits{}) {
+			fields = append(fields, "goal/v1", o.Task.Goal)
+		}
 	}
 	if o.CorrectTruncated {
 		fields = append(fields, event.CorrectionCode)

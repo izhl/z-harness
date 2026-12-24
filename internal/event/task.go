@@ -3,15 +3,26 @@ package event
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/izhl/z-harness/api/ports"
 )
 
 // TaskConfig marks a checked session even before its first turn.
 type TaskConfig struct {
-	ID       string `json:"id"`
-	Steps    int    `json:"steps"`
-	Duration int64  `json:"duration_ns"`
+	ID       string           `json:"id"`
+	Steps    int              `json:"steps"`
+	Duration int64            `json:"duration_ns"`
+	Goal     ports.GoalLimits `json:"goal,omitzero"`
+}
+
+// ValidGoal bounds the contract on both admission and replay. Each
+// continuation needs at least one tool step and a natural answer.
+func (c TaskConfig) ValidGoal() bool {
+	g := c.Goal
+	return g.Items >= 1 && g.Items <= 16 && g.MaxRounds >= 1 && g.MaxRounds <= 16 &&
+		g.MaxRoundSteps >= 2 && g.MaxRoundSteps <= 25 && c.Steps >= 2 && c.Steps <= 25 &&
+		c.Duration > 0 && c.Duration <= int64(30*time.Minute)
 }
 
 // TaskInput is reconstructed on replay. Never include tool data or reasons.

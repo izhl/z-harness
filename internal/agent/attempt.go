@@ -62,6 +62,10 @@ func (h *handle) freeze(ctx context.Context) error {
 			cost = fmt.Sprintf("%d micro-%s", s.CostMicros, cfg.Price.Currency)
 		}
 		logical.Feedback = &ports.Feedback{Used: s.ChargedTokens, RemainingSteps: cfg.MaxSteps - s.TaskSteps(), ElapsedMS: h.elapsed() / 1e6, Cache: "unknown", Cost: cost}
+		if s.Task != nil && s.Task.Goal != nil {
+			g := s.Task.Goal
+			logical.Feedback.RemainingSteps = min(logical.Feedback.RemainingSteps, g.MaxRoundSteps-g.RoundSteps)
+		}
 		logical.Feedback.CorrectTruncated = s.Correction != nil && s.Correction.DiscardedStep == s.Step
 		if cfg.RepeatReminder != nil && s.Claim == nil {
 			logical.Feedback.Repeat = s.PendingRepeat()

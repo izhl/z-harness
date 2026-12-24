@@ -85,6 +85,65 @@ A running command exits 1 on an incomplete stop or error. It can exit 0 at a val
 
 Run `go test -count=1 -v -run '^TestTask' ./cmd/harness ./internal/agent` for synthetic JSON and SSE examples, approval handoffs, interruption points and negative cases.
 
+## Coding goals
+
+Use `--goal` on a **new** session to give one task several bounded rounds. A step is one model request opportunity. A round is a turn with its own command and receipt. A natural answer ends the round after any steering is consumed. Accept the goal only when **`completion.status` is `completed`**. A turn receipt of `completed` alone can accompany missing evidence, a pause or a blocked goal.
+
+For example, use a trusted local endpoint and run the commands separately. The model may finish in fewer rounds or ask for approval at a different point. Inspect the current report before choosing an action.
+
+```sh
+work=$(mktemp -d)
+state=$(mktemp -d)
+printf 'pond\n' > "$work/source"
+goal_session() {
+  ./harness code --dir "$state" --workspace "$work" --session uppercase \
+    --endpoint http://127.0.0.1:8080/v1/chat/completions --model local \
+    --goal --require read:source --require write:copy --require read:copy "$@"
+}
+goal_session --pause-after-round --prompt 'Uppercase source into copy and read it back.'
+goal_session --action pending
+# At round_boundary, resume without a prompt.
+goal_session --action resume
+# At awaiting_approval, inspect the path, revision and full proposed content first.
+goal_session --action approve --token 'reviewed proposal token'
+./harness replay --dir "$state" --workspace "$work" --session uppercase \
+  --goal --require read:source --require write:copy --require read:copy
+printf 'POND\n' | cmp - "$work/copy"
+```
+
+The ordered conditions assign one-based numbers and bind the session. Order does not prescribe the sequence of tools. Each read must observe the latest version, so a read followed by an edit of that file leaves the read outstanding. A changed write or edit satisfies a write-only condition without an extra read-back. The original [workspace rules](#evidence-and-limits) still require a known baseline for an existing target. An exclusive creation can use revision `missing`. Evidence establishes operations and current versions. Check the transformation independently, as with `cmp` above. An external change can revoke current success while leaving the original receipts and decisions intact.
+
+### Running and stopping
+
+- Repeat `--goal`, the same ordered conditions, workspace and [session settings](#try-a-change) on every coding action. A changed permission, model, endpoint, transport, budget or bound limit fails the configuration check. Use 1–16 distinct conditions. A required write conflicts with `--hook-read-only`. The separate `--go-test` workflow retains its passing-retest requirement and cannot use goals.
+- Ordinary JSON is the default. For SSE, add `--stream` to the helper before starting. Use `--live` on start or resume for [interactive control](live.md). `/steer` stays inside the same goal. A queued `/follow` takes priority at a natural stop and starts a separate task under the same conditions, with a fresh evidence boundary and the shared session ledger. It cannot complete the earlier goal. Full replay preserves earlier counters in `past_goals`.
+- `--pause-after-round` applies to this invocation. It stops only when another goal round is eligible. The next command is already accepted. Use `--action resume` to claim it, optionally pausing again. An approval wait still requires the individual decisions. Use `--action reject --token 'proposal token'` to reject one item or `--action cancel --token 'cancel_token from pending'` to cancel a waiting batch or queued round. Cancellation preserves previous effects. An unknown write needs [independent verification](#unknown-writes). A verification cannot supply missing tool evidence.
+- Review `task.goal.round`, `task.goal.round_steps`, total `task.steps`, and the absolute `task.deadline`. Each `task_history` entry records a natural stop, missing items, newly satisfied numbers in `added`, and any next command. The historical `task.goal.reached` list never grants credit twice. Compare `completion.satisfied` and `completion.missing` for current evidence. A live report omits command IDs. Full replay includes the receipts.
+- The existing task checker schedules **one** continuation only when items remain and this round first satisfied at least one condition. Feedback lists only outstanding numbers, operation kinds and a fixed instruction. Other conversation and tool data remain subject to the normal model context policy. Without `--goal`, the ordinary two-follow-up policy still applies.
+
+| CLI option | Default | Accepted range |
+| --- | --- | --- |
+| `--goal-rounds` | 8 | 1–16 |
+| `--goal-round-steps` | 6 | 2–25 |
+| `--goal-steps` | 24 | 2–25 across the goal |
+| `--goal-timeout` | 15m | Positive Go duration up to 30m |
+
+The first limit reached wins. A new round needs two remaining steps and room in the ledger for two reservations at the latest quote. This conservative check can stop early. Actual request sizes can grow, so every dispatch still needs its own preflight. Each step allows one attempt, 1,024 output tokens and up to two minutes. The CLI limits request and response bodies to 1 MiB each. [Session budgets](#session-token-budget), tool limits and the ten-minute approval cap still apply. The absolute goal deadline also bounds approvals and includes process gaps. Optional argument correction and context recovery can each consume one extra step **per goal**, within the round and total limits. The existing restrictions on recovery of a corrective request still apply.
+
+| Report | Interpretation |
+| --- | --- |
+| `completed / satisfied` | All conditions held at a natural stop and remain current. No further round runs. |
+| `paused / round_boundary` or `paused / awaiting_approval` | The next round or a tool group is waiting. |
+| `continue / missing` | A continuation was accepted. Recovery can claim an intact, unsent command. |
+| `no_progress`, `follow_up_queued` | No new condition was satisfied, or user work took priority. |
+| `step_limit`, `round_step_limit`, `round_limit`, `deadline`, `budget_exceeded` | Insufficient resources. Restarting cannot replenish them. |
+| `input_changed`, `stale_proposal`, `approval_rejected`, `denied`, `canceled` | Inspect the files and decisions. No new goal round is scheduled. |
+| `unfinished_turn`, `pending_handoff`, `needs_verification`, `outcome_unknown` | Inspect the log before recovery. Uncertain dispatches are never automatically repeated. Inconsistent batches can fail replay outright. |
+
+Running exits 0 on success or a valid pause, and 1 on a blocked goal or error. Successful inspection, cancellation and final verification report their own success. A terminal resume without work leaves the log untouched. Replay requires the workspace, formatter, local state and ordered goal contract. Omit model settings and credentials. Add `--after SEQ` for the committed progress suffix. Cursors count **session event sequences**, including hidden events. Save the last sequence delivered. Each goal `task/checked` progress event includes the round, its step count and reason.
+
+Inspect `task.attempts` for reservations, recorded dispatch, response start, usage or estimate, settlement and outcome. A recorded dispatch can precede a hook veto. An unknown price is reported as `unknown`. See [migration and recovery](log-compatibility.md#goal-rounds). Run `go test -count=1 -v -run 'TestGoal|TestTaskApprovalRecovery' ./cmd/harness ./internal/agent` for deterministic loopback and fault-injection tests.
+
 ## Loop hooks
 
 Add `--hook-trace` to any `code` invocation for best-effort JSON lines on stderr. Look for the `hook` field among live progress and repeat notices. The regular report stays on stdout. This works with ordinary JSON responses, `--stream` and `--live`. Tracing can change between processes. A read-only `pending` or `replay` produces no hooks.

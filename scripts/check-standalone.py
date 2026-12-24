@@ -279,7 +279,38 @@ def verify_old_log(tmp, env, old, binary):
     check(view["receipts"]["before"] == original["receipts"]["before"] and
           view["receipts"]["after"]["output"] == "after", "升级后续写丢失收执")
     print("旧制品真实加密日志的只读回放与续写通过", flush=True)
+    if (old / "cmd/harness/task.go").is_file():
+        verify_task_upgrade(tmp, env, previous, binary)
     return previous
+
+
+def verify_task_upgrade(tmp, env, previous, binary):
+    """用未启用目标轮次的两次自然结束验证旧任务摘要、补问和回执。"""
+    root, work = tmp / "checked-state", tmp / "checked-work"
+    root.mkdir()
+    work.mkdir()
+    flags = ["--dir", root, "--workspace", work, "--session", "task", "--require", "read:item"]
+    with local_model(False) as (endpoint, _, requests):
+        def incomplete(cli, *extra):
+            cmd = [cli, "code", *flags, "--stream", "--endpoint", endpoint, "--model", "local",
+                   "--prompt", "inspect", *extra]
+            result = subprocess.run(cmd, cwd=tmp, env=env, capture_output=True, timeout=25)
+            check(result.returncode == 1 and json.loads(result.stdout)["completion"]["reason"] == "no_progress",
+                  "未读取文件的任务应在补问后停止")
+
+        incomplete(previous)
+        before = fingerprint(root)
+        original = execute([previous, "replay", *flags], tmp, env, None)
+        current = execute([binary, "replay", *flags], tmp, env, None)
+        check(original == current and len(requests) == 2 and fingerprint(root) == before,
+              "升级改变了旧任务或触发了派发")
+        incomplete(binary, "--action", "resume")
+        updated = execute([binary, "replay", *flags], tmp, env, None)
+        check(len(requests) == 4 and len(updated["task_history"]) == 4 and
+              updated["task_history"][:2] == original["task_history"] and
+              all(updated["receipts"][k] == v for k, v in original["receipts"].items()),
+              "升级后续写改变了普通补问或旧收执")
+    print("旧版任务检查回放、补问和续写通过", flush=True)
 
 
 def verify_history(tmp, env, name, count, prefix=""):

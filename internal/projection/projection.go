@@ -288,7 +288,7 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog, hook *ports.H
 		return err
 	}
 	switch e.Type {
-	case "task/configured", "task/checked":
+	case "task/configured", "goal/configured", "task/checked":
 		// Applied by taskEvent alongside the corresponding turn facts.
 	case "session/created":
 		if s.LastSeq != 0 || d.Subject == "" || d.Binding == "" || d.TextKeep < 0 || d.TextKeep > 1024 {

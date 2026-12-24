@@ -78,7 +78,7 @@ func (r *runtime) controlHandoff(ctx context.Context, c ports.ControlCommand, su
 	if old, ok, e := duplicate(s, c.ID, digest); ok || e != nil {
 		return old, nil, controlError(old, e)
 	}
-	if c.Kind == ports.CancelPaused && (s.Pending == nil || s.Pending.Resolved() || s.Turn != ports.CommandID(c.Reference)) {
+	if c.Kind == ports.CancelPaused && s.PendingGoalRound() != ports.CommandID(c.Reference) && (s.Pending == nil || s.Pending.Resolved() || s.Turn != ports.CommandID(c.Reference)) {
 		return receipt, nil, ports.ErrInvalidCommand
 	}
 	if c.Kind == ports.ReconcileBudget && s.PendingBudget != ports.AttemptID(c.Reference) {
@@ -160,7 +160,16 @@ func (h *handle) applyControl(ctx context.Context, c ports.ControlCommand, subje
 	var err error
 	switch c.Kind {
 	case ports.CancelPaused:
-		err = h.cancelPausedLocked(ctx, c.ID, ports.CancelOptions{Target: ports.CommandID(c.Reference)}, subject, digest)
+		target := ports.CommandID(c.Reference)
+		if h.s.PendingGoalRound() == target {
+			// Preserve the completed turn and close the accepted, unsent
+			// continuation under the same lease as the control receipt.
+			err = h.write(ctx, true, accept(c.ID, digest),
+				event.New("inbox/spliced", event.Data{Command: target, Result: "discard", Reason: "cancel", Subject: subject}),
+				executed(target, ports.Canceled, ""), executed(c.ID, ports.Completed, "cancel_requested"))
+		} else {
+			err = h.cancelPausedLocked(ctx, c.ID, ports.CancelOptions{Target: target}, subject, digest)
+		}
 	case ports.ReconcileBudget:
 		var batch []ports.SessionEvent
 		batch, err = h.s.BudgetReviewBatch(c, subject, h.budget())

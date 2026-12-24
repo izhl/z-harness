@@ -15,6 +15,11 @@ type progressLog struct {
 func (l *progressLog) record(s *State, seq ports.EventSeq, kind string, d event.Data) {
 	p := ports.Progress{Seq: seq, Type: kind}
 	switch kind {
+	case "task/checked":
+		if d.Decision == nil || d.Decision.Round == 0 {
+			return
+		}
+		p.Round, p.RoundSteps, p.Code = d.Decision.Round, d.Decision.RoundSteps, d.Decision.Reason
 	case "turn/started", "assistant/message-interrupted", "turn/paused", "turn/resumed", "approval/requested":
 	case "assistant/frame-committed":
 		p.Text = d.Result

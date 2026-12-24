@@ -99,6 +99,16 @@ func (h *handle) resumeApproval(ctx context.Context) error {
 	}
 	h.r.unwatch(a.Reference)
 	blockedTask := s.Task != nil && (h.taskExpired() || h.assess(ctx).Blocked != "")
+	if s.Task != nil && s.Task.Goal != nil {
+		// Recheck the whole group after the last approval, including
+		// earlier decisions recovered in a different process.
+		for _, c := range s.Calls {
+			if _, err := h.checkVisible(ctx, c); err != nil || len(s.Outcomes) != 0 {
+				blockedTask = true
+				break
+			}
+		}
+	}
 	items := make(map[string]ports.ApprovalItem, len(a.Items))
 	for _, item := range a.Items {
 		items[item.CallID] = item
