@@ -66,7 +66,18 @@ type SourceGuard func(context.Context, ports.TenantID, ports.ForkOrigin) error
 
 // LoadAuthorized 打开最新完整投影，分支逐级检查来源，缺失祖先或密钥时拒绝读取。
 func LoadAuthorized(ctx context.Context, log ports.SessionLog, tenant ports.TenantID, id ports.SessionID, guard SourceGuard) (*State, error) {
-	return loadBranch(ctx, log, tenant, id, guard, 0, 0)
+	return loadBranch(ctx, log, tenant, id, guard, 0, 0, nil)
+}
+
+// LoadProgress collects a suffix from the same verified snapshot as the
+// projection. Parent batches are never included. Authorize before delivery.
+func LoadProgress(ctx context.Context, log ports.SessionLog, tenant ports.TenantID, id ports.SessionID, guard SourceGuard, after ports.EventSeq) (*State, []ports.Progress, error) {
+	progress := progressLog{after: after, events: []ports.Progress{}}
+	s, err := loadBranch(ctx, log, tenant, id, guard, 0, 0, &progress)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s, progress.events, nil
 }
 
 // LoadThrough 只接受父批尾。即使父会话继续执行，新事件也不会进入种子。
@@ -74,24 +85,24 @@ func LoadThrough(ctx context.Context, log ports.SessionLog, tenant ports.TenantI
 	if through == 0 {
 		return nil, ports.ErrInvalidCursor
 	}
-	return loadBranch(ctx, log, tenant, id, guard, through, 0)
+	return loadBranch(ctx, log, tenant, id, guard, through, 0, nil)
 }
 
-func loadBranch(ctx context.Context, log ports.SessionLog, tenant ports.TenantID, id ports.SessionID, guard SourceGuard, through ports.EventSeq, depth int) (*State, error) {
+func loadBranch(ctx context.Context, log ports.SessionLog, tenant ports.TenantID, id ports.SessionID, guard SourceGuard, through ports.EventSeq, depth int, progress *progressLog) (*State, error) {
 	if depth > maxForkDepth {
 		return nil, ports.ErrCorrupt
 	}
-	s, err := Empty(tenant, id).load(ctx, log, through)
+	s, err := Empty(tenant, id).load(ctx, log, through, progress)
 	if err != nil || s.Fork == nil {
 		return s, err
 	}
 	if err = CheckSource(ctx, guard, tenant, *s.Fork); err != nil {
 		return nil, err
 	}
-	s.forkParent, err = loadBranch(ctx, log, tenant, s.Fork.SourceSessionID, guard, s.Fork.ThroughSeq, depth+1)
+	s.forkParent, err = loadBranch(ctx, log, tenant, s.Fork.SourceSessionID, guard, s.Fork.ThroughSeq, depth+1, nil)
 	if err == nil {
 		// 重开快照时必须仍是同一个分叉批次。
-		s, err = s.load(ctx, log, through)
+		s, err = s.load(ctx, log, through, progress)
 	}
 	if depth == 0 && errors.Is(err, ports.ErrNotFound) {
 		err = errors.Join(ErrForkUnavailable, err)

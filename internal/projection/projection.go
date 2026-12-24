@@ -93,7 +93,7 @@ func Load(ctx context.Context, log ports.SessionLog, tenant ports.TenantID, id p
 	return LoadAuthorized(ctx, log, tenant, id, nil)
 }
 
-func (s *State) load(ctx context.Context, log ports.SessionLog, through ports.EventSeq) (*State, error) {
+func (s *State) load(ctx context.Context, log ports.SessionLog, through ports.EventSeq, progress *progressLog) (*State, error) {
 	tenant, id := s.TenantID, s.SessionID
 	var rd ports.Reader
 	var err error
@@ -161,7 +161,8 @@ func (s *State) load(ctx context.Context, log ports.SessionLog, through ports.Ev
 				if e.TenantID != tenant || e.SessionID != id || e.Seq != s.LastSeq+1 || e.FormatVersion != 1 {
 					return nil, ports.ErrCorrupt
 				}
-				if err := s.Apply(ports.SessionEvent{Type: e.Type, Payload: e.Payload}); err != nil {
+				entry := ports.SessionEvent{Type: e.Type, Payload: e.Payload}
+				if err := s.apply(entry, progress); err != nil {
 					if errors.Is(err, ports.ErrCorrupt) {
 						return nil, errors.Join(ports.ErrManualRepair, err)
 					}
@@ -243,6 +244,10 @@ func (s *State) validOutcome(d event.Data) bool {
 
 // Apply 只由单写者调用。未知事件和非法配对不得静默跳过。
 func (s *State) Apply(e ports.SessionEvent) error {
+	return s.apply(e, nil)
+}
+
+func (s *State) apply(e ports.SessionEvent, progress *progressLog) error {
 	var d event.Data
 	if json.Unmarshal(e.Payload, &d) != nil || (s.LastSeq == 0 && e.Type != "session/created") {
 		return ports.ErrCorrupt
@@ -263,6 +268,9 @@ func (s *State) Apply(e ports.SessionEvent) error {
 		s.ActiveNS = d.Elapsed
 	}
 	seq := s.LastSeq + 1
+	if progress != nil && seq > progress.after {
+		progress.record(s, seq, e.Type, d)
+	}
 	switch e.Type {
 	case "session/created":
 		if s.LastSeq != 0 || d.Subject == "" || d.Binding == "" || d.TextKeep < 0 || d.TextKeep > 1024 {

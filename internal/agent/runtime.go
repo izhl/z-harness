@@ -167,10 +167,14 @@ func (r *runtime) readFrom(ctx context.Context, log ports.SessionLog, t ports.Te
 	if err != nil {
 		return nil, err
 	}
+	return r.authorized(ctx, log, s, false)
+}
+
+func (r *runtime) authorized(ctx context.Context, log ports.SessionLog, s *projection.State, historical bool) (*projection.State, error) {
 	if s.Subject != r.cfg.Subject || s.TextKeep() != 0 && r.cfg.AuthorizeContext == nil {
 		return nil, ports.ErrDenied
 	}
-	accesses := r.readAccesses(s, false)
+	accesses := r.readAccesses(s, historical)
 	if err := r.checkReads(ctx, s, accesses); err != nil {
 		return nil, err
 	}

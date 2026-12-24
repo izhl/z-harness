@@ -268,7 +268,7 @@ func (o codeOptions) run(ctx context.Context, cfg api.Options, id ports.SessionI
 	}
 	var allowed ports.ControlCommand
 	cfg.AuthorizeControl = func(_ context.Context, c ports.ControlCommand) error {
-		if ctx.Err() != nil || c.ID == "" || c != allowed {
+		if ctx.Err() != nil && (o.live == nil || c.Kind != ports.CancelPaused) || c.ID == "" || c != allowed {
 			return ports.ErrDenied
 		}
 		return nil
@@ -280,6 +280,45 @@ func (o codeOptions) run(ctx context.Context, cfg api.Options, id ports.SessionI
 	defer func() { err = errors.Join(err, rt.Close(context.Background())) }()
 	if w.repair != nil {
 		w.repair.history = func(ctx context.Context) (ports.ReplayView, error) { return rt.Replay(ctx, cfg.TenantID, id) }
+	}
+	if o.after != nil {
+		if err = checkCursor(ctx, rt, id, *o.after); err != nil {
+			return err
+		}
+	}
+	if o.live != nil {
+		o.live.repair = o.goTest
+		o.live.preview = func(v ports.ReplayView) { o.live.review(w.liveReport(v)) }
+		o.live.decide = func(v ports.ReplayView, verb, token string) (ports.ControlCommand, error) {
+			report := w.liveReport(v)
+			if verb == "approve" {
+				for _, p := range report.Proposals {
+					if token == p.Token && hidePreview(p) {
+						return ports.ControlCommand{}, ports.ErrDenied
+					}
+				}
+			}
+			if verb == "cancel" {
+				token = report.Cancel
+			}
+			decision, e := (codeOptions{action: verb, token: token}).control(v, report)
+			if e == nil {
+				allowed = decision
+				w.deadline = v.Pending.Deadline
+			}
+			return decision, e
+		}
+		if o.action == "resume" {
+			v, e := rt.Replay(ctx, cfg.TenantID, id)
+			if e != nil {
+				return e
+			}
+			if v.Pending != nil {
+				w.deadline = v.Pending.Deadline
+			}
+		}
+		_, err = o.live.drive(ctx, rt, o.action == "resume", ports.CommandID(rand.Text()), prompt, o.after)
+		return o.finish(context.Background(), rt, w, id, out, err)
 	}
 	// A durable control handoff may outlive its caller's wait. Stop the
 	// runtime too so interrupts reach the active model or formatter.
@@ -319,7 +358,11 @@ func (o codeOptions) run(ctx context.Context, cfg api.Options, id ports.SessionI
 	if err == nil && prompt != "" {
 		_, err = h.Inject(ctx, ports.CommandID(rand.Text()), ports.InboxEntry{Text: prompt})
 	}
-	view, e := rt.Replay(ctx, cfg.TenantID, id)
+	return o.finish(ctx, rt, w, id, out, err)
+}
+
+func (o codeOptions) finish(ctx context.Context, rt api.Runtime, w *workspace, id ports.SessionID, out io.Writer, err error) error {
+	view, e := rt.Replay(ctx, "local", id)
 	if e != nil {
 		return errors.Join(err, e)
 	}
@@ -336,6 +379,15 @@ func (o codeOptions) run(ctx context.Context, cfg api.Options, id ports.SessionI
 	}
 	if err == nil && view.Status == ports.NeedsVerification {
 		err = ports.ErrUnverified
+	}
+	if o.after != nil && o.live == nil {
+		return errors.Join(err, writeProgress(ctx, rt, id, *o.after, out))
+	}
+	if o.live != nil {
+		report.Messages = nil
+		report.Proposals = nil
+		report.Cancel = ""
+		report.Unverified = nil
 	}
 	return errors.Join(err, json.NewEncoder(out).Encode(report))
 }

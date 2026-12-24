@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"syscall"
@@ -148,8 +147,6 @@ func runSuite(parent context.Context, files project, limit time.Duration) (resul
 	}
 	return
 }
-
-var privateDetail = regexp.MustCompile(`(?i)authorization|bearer|password|secret|token|api[_-]?key|sk-|[a-z0-9_+=-]{32,}|/\S+/|[a-z]:\\`)
 
 func diagnostic(s string) string {
 	if privateDetail.MatchString(s) {
