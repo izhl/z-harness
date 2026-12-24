@@ -63,6 +63,9 @@ func (h *handle) freeze(ctx context.Context) error {
 		}
 		logical.Feedback = &ports.Feedback{Used: s.ChargedTokens, RemainingSteps: cfg.MaxSteps - s.Step, ElapsedMS: h.elapsed() / 1e6, Cache: "unknown", Cost: cost}
 		logical.Feedback.CorrectTruncated = s.Correction != nil && s.Correction.DiscardedStep == s.Step
+		if cfg.RepeatReminder != nil && s.Claim == nil {
+			logical.Feedback.Repeat = s.PendingRepeat()
+		}
 		batch = append(batch, event.New("developer/message-added", event.Data{Feedback: logical.Feedback}))
 	}
 	wire, measure, err := h.prepareView(ctx, &logical)

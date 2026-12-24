@@ -217,6 +217,9 @@ func (h *handle) call(ctx context.Context, c ports.ToolCall, approvalDeadline ti
 			return ctx.Err()
 		}
 		m.Content, err = h.r.registry.ExecuteWithKey(ctx, s.TenantID, s.SessionID, c, approved, key, guard)
+		if selectResult := h.r.cfg.RepeatReminder; err == nil && spec.Class == ports.ReadOnly && selectResult != nil {
+			outcome.Comparable = comparableResult(selectResult, c.Name, m.Content)
+		}
 		if err != nil {
 			switch {
 			case errors.Is(err, ports.ErrDenied) || h.r.cfg.Context.Tools && c.Name == readName:
@@ -239,4 +242,10 @@ func (h *handle) call(ctx context.Context, c ports.ToolCall, approvalDeadline ti
 		return "", ports.ErrUnverified
 	}
 	return m.Content, nil
+}
+
+// A broken selector cannot invalidate an operation that already finished.
+func comparableResult(selectResult func(string, string) bool, name, result string) bool {
+	defer func() { _ = recover() }()
+	return selectResult(name, result)
 }

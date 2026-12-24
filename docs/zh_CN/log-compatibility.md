@@ -13,6 +13,12 @@ go test -count=1 -race ./api/ports ./internal/sessionlog/jsonl ./examples/replay
 
 [示例](../../examples/replay/main.go)在临时目录新建会话。内置样例模型先请求查询颜色，经过注册、授权和参数校验后调用一次只读工具，再根据工具结果回答。两个新运行时都不配置模型和工具，各自执行一次 `Replay`。程序检查两份投影完全相同、模型发送两次、工具执行一次。成功时输出 JSON，其中 `status` 为 `completed`，`receipts.lookup.output` 为“样本 A 是蓝色。”，`charged_tokens` 为 30。示例结束会清理临时数据和密钥。
 
+## 重复工具调用提醒
+
+关闭时省略新增字段，原配置摘要和请求编码不变。旧会话沿用关闭状态。启用时将 `repeat-reminder/v1` 纳入配置摘要，审批和恢复时保持一致。只读回放无需模型和选择回调。事件类型与格式版本均不变。
+
+例如，连续三次相同读取后，`feedback.repeat` 中的 `{"tool":"read","count":3,"threshold":3}` 有效，计数改成 4 则无效。[接管测试](../../internal/agent/repeat_test.go)覆盖计数不符和结果错序。已开启的日志须使用兼容版本读取。回退时用旧版本新建会话，或恢复升级前的完整备份。不要修改已提交事件。
+
 <a id="tool-correction"></a>
 ## 工具参数纠正
 

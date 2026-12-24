@@ -224,7 +224,7 @@ func TestCorrectionRepair(t *testing.T) {
 		}
 		return stopReply
 	})
-	s.flags = append(s.flags, "--correct-truncated")
+	s.flags = append(s.flags, "--correct-truncated", "--repeat-reminder")
 	binary := buildCLI(t)
 	if runtime.GOOS != "darwin" {
 		s.process(binary, false, "--prompt", "repair")

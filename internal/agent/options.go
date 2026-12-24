@@ -102,6 +102,9 @@ func extension(o api.Options) string {
 	if o.CorrectTruncated {
 		fields = append(fields, event.CorrectionCode)
 	}
+	if o.RepeatReminder != nil {
+		fields = append(fields, "repeat-reminder/v1")
+	}
 	return event.Digest(fields)
 }
 
@@ -125,7 +128,7 @@ func (r *runtime) compatible(s *projection.State) bool {
 		o := &r.cfg
 		_, metered := o.Model.(ports.MeteredModel)
 		_, meteredFailover := o.Failover.(ports.MeteredModel)
-		if o.CorrectTruncated || metered || meteredFailover || o.Window.Enabled() || o.FailoverWindow.Enabled() || o.Context != (ports.ContextOptions{}) || o.AuthorizeContext != nil {
+		if o.RepeatReminder != nil || o.CorrectTruncated || metered || meteredFailover || o.Window.Enabled() || o.FailoverWindow.Enabled() || o.Context != (ports.ContextOptions{}) || o.AuthorizeContext != nil {
 			return false
 		}
 		return s.Binding == r.legacy || s.Binding == r.binding

@@ -41,6 +41,24 @@ coding_session --action cancel --token 'cancel_token from the paused turn'
 - The group has a ten-minute deadline. A stale or invalid target cannot be approved. Reject it or cancel the turn. A change detected after approval also prevents the operation. Ask the model to read again in a fresh step.
 - Ctrl+C requests shutdown of active work. Completed changes remain in place. After an interrupt or lost response, inspect `pending` and use `coding_session --action resume` to recover, settle an expired group or finish a recorded handoff. Resume can run previously approved work. For a new turn, use `coding_session --action resume --prompt 'Read example.go again.'`.
 
+## Repeated observations
+
+Add `--repeat-reminder` when starting a new session and keep it for decisions and recovery. The option is off by default. It works with JSON, `--stream` and `--live`.
+
+```sh
+./harness code --workspace "$work" --dir "$state" --session inspect --repeat-reminder \
+  --endpoint http://127.0.0.1:8080/v1/chat/completions --model local \
+  --prompt 'Inspect example.go and explain the formatting issue.'
+```
+
+The first completed observation counts as one. The CLI compares consecutive `read` snapshots or individually approved `check` results, including identical nonzero `gofmt -d` exits. Tool name, arguments and full result must match. If the run reaches 3, 5 or 8, the next scheduled request includes a short system message asking the model to change approach or explain the blocker. A batch of six identical reads produces one reminder at threshold 5 with count 6. Only the consecutive run at the end of the batch matters.
+
+Changes to arguments or output, other tools, edits, writes, tests, rejection, incomplete evidence, delivered steering, a new turn and a discarded truncated batch break the run. Waiting for approval preserves it. An unavailable file or clipped formatter output cannot establish equality. Repeatedly reading an unchanged file to wait for an external update can still trigger a reminder.
+
+On first dispatch, a `TOOL_REPEAT` diagnostic identifies the tool, count, threshold and event sequence. Non-interactive commands flush these records to stderr on exit. Live mode displays them while running. Neither the advice nor the diagnostic includes arguments, paths, contents or hashes. Normal tool history still reaches the model. The advice counts against request limits and can increase input cost. It adds no step, grants no permission, and cannot force the model to stop. Existing transport retries keep the frozen request. With `--go-test`, each test and edit still needs approval, and only a passing test on the current revision establishes success.
+
+Run `go test -count=1 -v -run '^TestRepeat' ./cmd/harness` for compiled CLI examples with deterministic loopback responses. The [argument identity test](../internal/event/repeat_test.go) constructs synthetic page and poll calls directly without registering new tools.
+
 ## Incomplete tool calls
 
 By default, an output limit stops the turn. To allow one fresh model request, add the flag to the helper above and choose a fresh session ID. Run each command separately and inspect the current proposal before approving it.

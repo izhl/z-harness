@@ -85,6 +85,8 @@ Use [`harness code`](docs/coding.md) to opt into a workspace session. The model 
 
 Add [`--correct-truncated`](docs/coding.md#incomplete-tool-calls) to `harness code` to allow one extra model step per turn when an output limit cuts off tool arguments. The CLI discards the whole batch. Review any replacement proposal separately. Repeat the flag on approval and resume.
 
+With [`--repeat-reminder`](docs/coding.md#repeated-observations), the next scheduled request advises the model after 3, 5 and 8 consecutive identical reads or approved formatter checks. The advice adds input bytes and can be ignored. It is off by default. Keep the flag on when approving or resuming the same session.
+
 On macOS, [`harness code --go-test`](docs/coding.md#repair-a-go-package) lets the model diagnose a failing test, propose a source edit and request the same tests again. Review the entire package first. Every test run executes code in a temporary sandbox and needs its own approval, as does each edit. This mode supports a single standard-library-only package and is off by default.
 
 ## Build and extract the module independently

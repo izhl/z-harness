@@ -49,7 +49,10 @@ type Options struct {
 	Sandbox                ports.Provider
 	Isolated               []ports.IsolatedTool
 	// Discover 只能从已注册定义中缩小当前步的可见集合。
-	Discover           func(context.Context, ports.TenantID, ports.SessionID, int, []ports.ToolDefinition) ([]string, error)
+	Discover func(context.Context, ports.TenantID, ports.SessionID, int, []ports.ToolDefinition) ([]string, error)
+	// RepeatReminder selects complete, comparable read-only results. A nil
+	// selector disables reminders. Keep it pure and version changes in Profile.
+	RepeatReminder     func(tool, result string) bool
 	MaxToolResultBytes int
 	TenantID           ports.TenantID
 	Subject            string

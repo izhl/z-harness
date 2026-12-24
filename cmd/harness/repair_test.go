@@ -50,6 +50,9 @@ func repairScenario(t *testing.T, reply func(int, string, []string) string) *sce
 			return
 		}
 		var names []string
+		if notice(t, req.Messages) != "" {
+			t.Error("unexpected repeat reminder during repair")
+		}
 		for _, tool := range req.Tools {
 			names = append(names, tool.Function.Name)
 		}

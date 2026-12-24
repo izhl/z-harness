@@ -59,6 +59,7 @@ type console struct {
 	in       io.Reader
 	out      io.Writer
 	changed  chan struct{}
+	repeats  repeatNotices
 	events   chan any
 	detached chan struct{}
 	cursor   ports.EventSeq
@@ -82,6 +83,11 @@ func (c *console) Observe(o ports.Observation) {
 		return
 	}
 	switch o.Type {
+	case "request/dispatched":
+		if o.Repeat == nil {
+			return
+		}
+		c.repeats.Observe(o)
 	case "turn/started", "request/failed", "turn/ended", "turn/paused", "turn/resumed", "approval/resolved", "command/accepted", "assistant/frame-committed", "tool/dispatch-recorded", "tool/result-committed":
 	default:
 		return
@@ -161,6 +167,9 @@ func (c *console) refresh(ctx context.Context, rt api.LiveRuntime) (ports.Status
 	for _, e := range page.Events {
 		e.Text = consoleText(e.Text)
 		c.emit(e)
+	}
+	for len(c.repeats) > 0 {
+		c.emit(<-c.repeats)
 	}
 	c.cursor = page.LastSeq
 	return page.Status, nil

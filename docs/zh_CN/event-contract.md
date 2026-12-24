@@ -44,6 +44,14 @@
 
 `ReplayView.Correction` 记录最近一轮丢弃的步骤和已开始的总步数，仅新轮开始时清空。纠正请求一旦派发，传输失败或重启也不会自动重发。[升级与回退](log-compatibility.md#tool-correction)沿用会话配置绑定。
 
+## 可选的重复工具调用提醒
+
+宿主可设置 `api.Options.RepeatReminder`，从执行成功的只读工具中选择证据完整的结果。回调接收工具名和经过过滤、尚未由运行时截短的结果。返回 false 或发生 panic 时放弃该观察值。回调应无副作用、支持并发，语义变更时更新 `Profile`。参见[外部消费者测试](../../examples/embed/repeat_test.go)。
+
+可比较的 `tool/outcome-recorded` 记录 `comparable=true`。只有配对的 `tool/result-committed` 才按声明顺序推进计数。调用 ID 只用于组内配对。比较工具名、对象键排序后的严格 JSON 参数和经存储摘要核实的完整结果，保留数字写法和数组顺序。投影仅为当前连续段保留一个比较键、次数和待提示的最高阈值。回放不调用宿主回调，也不从整理后的可见历史推断次数。
+
+下一步的 `developer/message-added` 和 `request/envelope-recorded` 记录一致的可选 `feedback.repeat`，包含 `tool`、`count`、`threshold`。回放拒绝与已提交证据不符的次数。原生适配器在计量前生成一条系统消息，自定义适配器自行处理 `Feedback.Repeat`。首次 `request/dispatched` 消耗待提示档位，并通过 `Observation.Repeat` 交付副本。该事件仅证明获准发送，无法证明服务端收到或模型改变行动。传输重试保持冻结内容，不再通知观察者。
+
 ## 预检拒绝与重试停止
 
 - 已预留的原生 HTTP 尝试在本地获取凭据失败、凭据为空或格式无效时，保留 `request/attempt-started`，不写 `request/dispatched`。以 `credential_unavailable` 闭合失败尝试，`request/usage-recorded` 和 `budget/settled` 对本次尝试的 Token 与费用均记零，不增加估扣次数。先前已发送的尝试独立结算。同键重投沿用原回执，凭据恢复后用新命令继续。
