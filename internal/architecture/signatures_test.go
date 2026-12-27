@@ -22,12 +22,16 @@ func public(name string) bool {
 
 // 读编译器导出数据，包含推导出来的变量类型、方法和导入别名。
 // 使用当前工具链与只读模块图，检查不依赖下载或第三方分析器。
-func exportedPackages(t *testing.T) types.Importer {
+func exportedPackages(t *testing.T, target string) types.Importer {
 	t.Helper()
 	goCmd := filepath.Join(runtime.GOROOT(), "bin", "go")
 	cmd := exec.CommandContext(t.Context(), goCmd, "list", "-mod=readonly", "-deps", "-export", "-f", "{{.ImportPath}}\t{{.Export}}", ".", "./api/...")
 	cmd.Dir = filepath.Join("..", "..")
 	cmd.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off", "GOTOOLCHAIN=local")
+	if target != "" {
+		goos, arch, _ := strings.Cut(target, "/")
+		cmd.Env = append(cmd.Env, "GOOS="+goos, "GOARCH="+arch, "CGO_ENABLED=0")
+	}
 	cmd.Stderr = os.Stderr
 	output, err := cmd.Output()
 	if err != nil {
@@ -47,7 +51,15 @@ func exportedPackages(t *testing.T) types.Importer {
 
 // 递归检查回调、集合、泛型参数、嵌入接口和指针接收者方法。
 func TestPublicSignatures(t *testing.T) {
-	packages := exportedPackages(t)
+	checkSignatures(t, "")
+	for _, target := range []string{"linux/amd64", "linux/arm64", "darwin/arm64"} {
+		t.Run(target, func(t *testing.T) { checkSignatures(t, target) })
+	}
+}
+
+func checkSignatures(t *testing.T, target string) {
+	t.Helper()
+	packages := exportedPackages(t, target)
 	for _, name := range []string{module, module + "/api", module + "/api/ports"} {
 		pkg, err := packages.Import(name)
 		if err != nil {

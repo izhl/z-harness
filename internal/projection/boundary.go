@@ -21,6 +21,10 @@ func (s *State) RepairToken(call string, command ports.CommandID, kind string) s
 func (s *State) CheckProposal(events []ports.SessionEvent) error {
 	for _, e := range events {
 		switch e.Type {
+		case "turn/started":
+			if s.TaskConfig != nil && !s.validTaskClaim(events) {
+				return ports.ErrCorrupt
+			}
 		case "command/accepted", "command/executed":
 			// 缺少中间核账事件时，仍从两端的命令标记识别残批。
 			if s.PendingBudget == "" {

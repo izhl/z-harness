@@ -57,10 +57,15 @@ func writePage(ctx context.Context, rt api.Runtime, id ports.SessionID, after po
 }
 
 type completion struct {
-	Satisfied []int            `json:"satisfied,omitempty"`
-	Status    string           `json:"status"`
-	Reason    string           `json:"reason"`
-	Missing   []ports.TaskItem `json:"missing,omitempty"`
+	Scope      string             `json:"scope"`
+	TaskNumber int                `json:"task_number,omitempty"`
+	FirstTask  *ports.TaskResult  `json:"first_task,omitempty"`
+	Tasks      []ports.TaskResult `json:"tasks,omitempty"`
+	Satisfied  []int              `json:"satisfied,omitempty"`
+	Status     string             `json:"status"`
+	Reason     string             `json:"reason"`
+	Hint       string             `json:"hint,omitempty"`
+	Missing    []ports.TaskItem   `json:"missing,omitempty"`
 }
 
 type reviewChoice struct {

@@ -55,10 +55,11 @@ func (r *Registry) ExecuteWithKey(ctx context.Context, tenant ports.TenantID, se
 	if s.Idempotency != ports.Manual && key == "" {
 		return "", ports.ErrDenied
 	}
+	// The guard can block. Check again at entry even without an observer.
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if invocation != nil {
-		if ctx.Err() != nil {
-			return "", ports.ErrDenied
-		}
 		invocation.Entered = true
 	}
 	if s.Idempotency != ports.Manual {

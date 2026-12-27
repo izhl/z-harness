@@ -51,6 +51,9 @@ func (w *workspace) configure(cfg *api.Options, id ports.SessionID) {
 	cfg.SystemPrompt = workspacePrompt + "Read again after changes." + workspaceSafety
 	cfg.ApprovalTTL = 10 * time.Minute
 	cfg.MaxToolResultBytes = 256 << 10
+	if cfg.Context.AutoCompactTokens != 0 {
+		cfg.Context.VersionedTextTool = "read"
+	}
 	cfg.Tools = []ports.ToolSpec{
 		w.tool("read", "Read a UTF-8 file up to 32768 bytes and return its revision.", "path"),
 		w.tool("edit", "Replace exactly one unique literal occurrence.", "path", "revision", "old", "new"),
@@ -97,6 +100,7 @@ type codeReport struct {
 	Workspace         string                 `json:"cwd"`
 	Limits            string                 `json:"limits"`
 	Cancel            string                 `json:"cancel_token,omitempty"`
+	Discard           string                 `json:"discard_token,omitempty"`
 	Deadline          *time.Time             `json:"deadline,omitempty"`
 	Proposals         []proposal             `json:"proposals,omitempty"`
 	Messages          []ports.Message        `json:"messages,omitempty"`
@@ -121,6 +125,7 @@ func (w *workspace) report(view ports.ReplayView) codeReport {
 		r.Completion = w.completion(view)
 		r.Task, r.TaskHistory = view.Task, view.TaskHistory
 		r.Cancel = string(view.PendingGoalRound())
+		r.Discard = string(view.DiscardableInput())
 	}
 	var progress repairState
 	if w.repair != nil {
@@ -195,6 +200,12 @@ func (o codeOptions) control(view ports.ReplayView, r codeReport) (ports.Control
 		return c, ports.ErrInvalidCommand
 	}
 	switch o.action {
+	case "discard":
+		if o.token == r.Discard {
+			c.Kind = ports.DiscardQueued
+			c.Reference = o.token
+			return c, nil
+		}
 	case "cancel":
 		if o.token == r.Cancel {
 			c.Kind = ports.CancelPaused
@@ -243,7 +254,7 @@ func (o codeOptions) valid(prompt string) bool {
 		return o.token == ""
 	case "pending", "replay":
 		return prompt == "" && o.token == ""
-	case "approve", "reject", "cancel", "verify":
+	case "approve", "reject", "cancel", "discard", "verify":
 		return prompt == "" && o.token != ""
 	}
 	return false
@@ -301,8 +312,12 @@ func (o codeOptions) run(ctx context.Context, cfg api.Options, id ports.SessionI
 	if o.action == "replay" {
 		return w.replay(ctx, rt, id, o.after, out)
 	}
+	history := func(ctx context.Context) (ports.ReplayView, error) { return rt.Replay(ctx, cfg.TenantID, id) }
+	if len(w.requirements) > 0 {
+		w.taskHistory = history
+	}
 	if w.repair != nil {
-		w.repair.history = func(ctx context.Context) (ports.ReplayView, error) { return rt.Replay(ctx, cfg.TenantID, id) }
+		w.repair.history = history
 	}
 	if o.after != nil {
 		if err = checkCursor(ctx, rt, id, *o.after); err != nil {
@@ -413,7 +428,8 @@ func (o codeOptions) finish(ctx context.Context, rt api.Runtime, w *workspace, i
 	if err == nil && view.Status == ports.NeedsVerification {
 		err = ports.ErrUnverified
 	}
-	if report.Completion != nil && report.Completion.Status != "completed" && report.Completion.Status != "paused" && o.action != "cancel" && o.action != "verify" && err == nil {
+	if report.Completion != nil && report.Completion.Status != "completed" && report.Completion.Status != "paused" &&
+		o.action != "cancel" && o.action != "discard" && o.action != "verify" && err == nil {
 		err = errors.New("task incomplete: " + report.Completion.Reason)
 	}
 	if o.after != nil && o.live == nil {
@@ -434,6 +450,7 @@ func (o codeOptions) finish(ctx context.Context, rt api.Runtime, w *workspace, i
 		report.Messages = nil
 		report.Proposals = nil
 		report.Cancel = ""
+		report.Discard = ""
 		report.Unverified = nil
 	}
 	return errors.Join(err, json.NewEncoder(out).Encode(report))

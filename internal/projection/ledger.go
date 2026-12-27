@@ -68,6 +68,12 @@ func (s *State) RetryCause(reason string, recovering bool) bool {
 	return false
 }
 
+// CanceledAttemptTimer preserves a known timeout when a cancel command
+// closed the turn. It never authorizes retry or infers a cause on recovery.
+func (s *State) CanceledAttemptTimer(reason string) bool {
+	return s.Task != nil && s.Canceled && s.Attempt != "" && (reason == "request_timeout" || reason == "deadline")
+}
+
 func (s *State) validFailure(d event.Data, recovering bool) bool {
 	// B8 已结算时引用上一个终态，不把它当作尚未结束的尝试。
 	settled := s.Retry && d.Attempt != ""
@@ -82,7 +88,9 @@ func (s *State) validFailure(d event.Data, recovering bool) bool {
 		return false
 	}
 	if d.Basis != "" && !settled && !s.RetryCause(d.Basis, recovering) {
-		return false
+		if recovering || d.Code != event.RetryStopVersion || d.Reason != "canceled" || !s.CanceledAttemptTimer(d.Basis) {
+			return false
+		}
 	}
 	if d.Code == event.RetryStopVersion {
 		d.RecoveryToken = ""

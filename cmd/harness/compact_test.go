@@ -424,3 +424,139 @@ func TestCompactCrash(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamWindowCLI(t *testing.T) {
+	binary := buildCLI(t)
+	for _, mode := range []string{"plain", "task", "goal"} {
+		t.Run(mode, func(t *testing.T) {
+			var flags []string
+			if mode != "plain" {
+				flags = []string{"--require", "read:a.go"}
+			}
+			if mode == "goal" {
+				flags = append(flags, "--goal")
+			}
+			for _, kind := range []string{"json", "http", "sse", "twice", "visible", "mixed", "single", "budget"} {
+				reads, notices := 3, 1
+				if kind == "single" {
+					reads, notices = 1, 0
+				}
+				success := kind == "json" || kind == "http" || kind == "sse"
+				replaced := success || kind == "twice"
+				sizes := make(chan int, 8)
+				s := compactScenario(t, true, func(w http.ResponseWriter, n int, raw []byte, m []ports.Message) {
+					if n <= reads {
+						io.WriteString(w, measured(streamCalls(readCall(n)), true))
+						return
+					}
+					sizes <- len(raw)
+					if reads == 3 {
+						expectNotice(t, m, "read", 3, 3)
+					}
+					if n == reads+2 {
+						if !replaced || bytes.Count(raw, []byte(summaryMarker)) != 2 {
+							t.Errorf("%s: missing smaller request", kind)
+						}
+						if success {
+							io.WriteString(w, measured(streamEnd, true))
+							return
+						}
+					} else if n != reads+1 || bytes.Contains(raw, []byte(summaryMarker)) {
+						t.Errorf("%s: unexpected request %d", kind, n)
+					}
+					if kind == "sse" || kind == "visible" {
+						w.Header().Set("Content-Type", "text/event-stream")
+						if kind == "visible" {
+							io.WriteString(w, "data: "+`{"choices":[{"delta":{"content":"prefix"}}]}`+"\n\n")
+						}
+						io.WriteString(w, "event: error\ndata: "+windowError+"\n\n")
+						return
+					}
+					w.Header().Set("Content-Type", "application/json; charset=utf-8")
+					if kind == "http" {
+						w.WriteHeader(http.StatusBadRequest)
+					}
+					body := windowError
+					if kind == "mixed" {
+						body = body[:len(body)-1] + `,"usage":{}}`
+					}
+					io.WriteString(w, body)
+				})
+				writeFixture(t, s.work, "a.go", strings.Repeat("ordinary local\n", 220))
+				s.flags = append(s.flags, flags...)
+				s.flags = append(s.flags, "--auto-compact", "--repeat-reminder", "--correct-truncated", "--hook-trace")
+				if kind == "budget" {
+					s.flags = append(s.flags, "--token-budget", "18000", "--byte-upper-bound")
+				}
+				r, diag := s.processTrace(binary, success, "--prompt", "inspect")
+				want := reads + 1
+				if replaced {
+					want++
+				}
+				estimates := 1
+				if kind == "twice" {
+					estimates++
+				}
+				if (r.Status == ports.Completed) != success || int(s.requests.Load()) != want || len(sizes) != want-reads || r.EstimatedAttempts != estimates ||
+					strings.Count(diag, `"hook":"tool.return"`) != reads || strings.Count(diag, `"hook":"model.before"`) != want ||
+					strings.Count(diag, `"hook":"model.return"`) != want || strings.Count(diag, "TOOL_REPEAT") != notices {
+					t.Fatalf("%s: requests=%d estimates=%d", kind, s.requests.Load(), r.EstimatedAttempts)
+				}
+				before := <-sizes
+				if replaced {
+					after := <-sizes
+					if r.Compact == nil || !r.Compact.Recovered || after >= before || r.Compact.BeforeBytes != before || r.Compact.WireBytes != after {
+						t.Fatal(kind, "incorrect wire evidence")
+					}
+					t.Logf("%s bytes=%d->%d charged=%d estimates=%d", kind, before, after, r.ChargedTokens, r.EstimatedAttempts)
+				}
+				if mode == "plain" {
+					v := s.replayCLI(binary)
+					if v.Status != r.Status || v.EstimatedAttempts != estimates || v.ChargedTokens != r.ChargedTokens {
+						t.Fatal(kind, "replay lost settlement")
+					}
+				} else {
+					v := s.taskReplay(binary, flags...)
+					if v.Task.ToolDispatches != reads || len(v.Task.Attempts) != want || v.Task.CorrectionUsed || v.Task.WindowRecovered != replaced ||
+						v.ChargedTokens != r.ChargedTokens || v.LastSeq != r.LastSeq || (v.Completion.Status == "completed") != success {
+						t.Fatal(kind, "incorrect task accounting", v.Completion.Reason)
+					}
+					var charged int64
+					for i, a := range v.Task.Attempts {
+						if !a.Dispatched || a.Reserved <= 0 || a.Step != i+1 {
+							t.Fatal(kind, "missing separate attempt", i)
+						}
+						if i < reads || i > reads && success {
+							if a.Estimated != 0 || a.Usage == nil || a.Usage.InputTokens != 11 || a.Usage.OutputTokens != 5 || a.Outcome != "succeeded" {
+								t.Fatal(kind, "lost measured usage")
+							}
+						} else {
+							outcome := "context_length_exceeded"
+							if kind == "visible" || kind == "mixed" {
+								outcome = "interrupted"
+							}
+							if a.Estimated != a.Reserved || a.Usage != nil || a.Outcome != outcome {
+								t.Fatal(kind, "wrong failure settlement", a.Outcome)
+							}
+						}
+						cost := a.Estimated
+						if a.Usage != nil {
+							cost = 16
+						}
+						if mode == "goal" && (!a.Settled || !a.ResponseStarted || a.Charged != cost) {
+							t.Fatal(kind, "incorrect goal settlement")
+						}
+						charged += cost
+					}
+					if charged != v.ChargedTokens {
+						t.Fatal(kind, "ledger mismatch")
+					}
+				}
+				next := s.process(binary, mode == "plain" || success, "--action", "resume")
+				if next.Status != r.Status || next.ChargedTokens != r.ChargedTokens || s.requests.Load() != int32(want) {
+					t.Fatal(kind, "redispatch on resume")
+				}
+			}
+		})
+	}
+}

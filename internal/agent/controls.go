@@ -29,7 +29,7 @@ func (r *runtime) authorizeControl(ctx context.Context, c ports.ControlCommand) 
 		if c.Conclusion == ports.QueryOutcome && c.Evidence != "" || c.Conclusion != ports.QueryOutcome && !validText(c.Evidence, 4096) {
 			return "", "", ports.ErrInvalidCommand
 		}
-	case ports.CancelPaused:
+	case ports.CancelPaused, ports.DiscardQueued:
 		if len(c.Reference) > 160 || c.CallID != "" || c.Conclusion != "" || c.Evidence != "" {
 			return "", "", ports.ErrInvalidCommand
 		}
@@ -48,7 +48,7 @@ func (r *runtime) authorizeControl(ctx context.Context, c ports.ControlCommand) 
 		return "", "", ports.ErrDenied
 	}
 	if r.cfg.ControlSubject == nil {
-		if c.Kind == ports.Fork || c.Kind == ports.CancelPaused || c.Kind == ports.ReconcileBudget {
+		if c.Kind == ports.Fork || c.Kind == ports.CancelPaused || c.Kind == ports.DiscardQueued || c.Kind == ports.ReconcileBudget {
 			return r.cfg.Subject, event.Digest([]any{c, r.cfg.Subject}), nil
 		}
 		return r.cfg.Subject, event.Digest(c), nil
@@ -79,6 +79,9 @@ func (r *runtime) controlHandoff(ctx context.Context, c ports.ControlCommand, su
 		return old, nil, controlError(old, e)
 	}
 	if c.Kind == ports.CancelPaused && s.PendingGoalRound() != ports.CommandID(c.Reference) && (s.Pending == nil || s.Pending.Resolved() || s.Turn != ports.CommandID(c.Reference)) {
+		return receipt, nil, ports.ErrInvalidCommand
+	}
+	if c.Kind == ports.DiscardQueued && s.DiscardableInput() != ports.CommandID(c.Reference) {
 		return receipt, nil, ports.ErrInvalidCommand
 	}
 	if c.Kind == ports.ReconcileBudget && s.PendingBudget != ports.AttemptID(c.Reference) {
@@ -140,7 +143,7 @@ func noEffect(c ports.ControlCommand, subject, digest, reason string) []ports.Se
 }
 
 func (h *handle) applyControl(ctx context.Context, c ports.ControlCommand, subject, digest string) (ports.CommandReceipt, bool, error) {
-	if c.Kind == ports.CancelPaused || c.Kind == ports.ReconcileBudget {
+	if c.Kind == ports.CancelPaused || c.Kind == ports.DiscardQueued || c.Kind == ports.ReconcileBudget {
 		if err := h.r.checkControl(ctx, c, digest); err != nil {
 			return ports.CommandReceipt{}, false, err
 		}
@@ -159,17 +162,21 @@ func (h *handle) applyControl(ctx context.Context, c ports.ControlCommand, subje
 	var resume bool
 	var err error
 	switch c.Kind {
-	case ports.CancelPaused:
+	case ports.DiscardQueued, ports.CancelPaused:
 		target := ports.CommandID(c.Reference)
-		if h.s.PendingGoalRound() == target {
-			// Preserve the completed turn and close the accepted, unsent
-			// continuation under the same lease as the control receipt.
-			err = h.write(ctx, true, accept(c.ID, digest),
-				event.New("inbox/spliced", event.Data{Command: target, Result: "discard", Reason: "cancel", Subject: subject}),
-				executed(target, ports.Canceled, ""), executed(c.ID, ports.Completed, "cancel_requested"))
-		} else {
+		// Recheck the target under the new lease. User input and
+		// automatic rounds require distinct permissions.
+		if c.Kind == ports.DiscardQueued {
+			if h.s.Turn != "" || h.s.PendingBudget != "" || h.s.DiscardableInput() != target {
+				return ports.CommandReceipt{}, false, ports.ErrInvalidCommand
+			}
+		} else if h.s.PendingGoalRound() != target {
 			err = h.cancelPausedLocked(ctx, c.ID, ports.CancelOptions{Target: target}, subject, digest)
+			break
 		}
+		err = h.write(ctx, true, accept(c.ID, digest),
+			event.New("inbox/spliced", event.Data{Command: target, Result: "discard", Reason: "cancel", Subject: subject}),
+			executed(target, ports.Canceled, ""), executed(c.ID, ports.Completed, "cancel_requested"))
 	case ports.ReconcileBudget:
 		var batch []ports.SessionEvent
 		batch, err = h.s.BudgetReviewBatch(c, subject, h.budget())

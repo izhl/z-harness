@@ -3,8 +3,8 @@ package agent
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"slices"
-	"time"
 
 	"github.com/izhl/z-harness/api/ports"
 	"github.com/izhl/z-harness/internal/event"
@@ -36,13 +36,7 @@ func (h *handle) roundFull() bool {
 	return t != nil && t.Goal != nil && t.Goal.RoundSteps >= t.Goal.MaxRoundSteps
 }
 
-func (h *handle) taskRemaining() time.Duration {
-	left := h.r.cfg.MaxTurnDuration - time.Duration(h.elapsedBase)
-	if t := h.s.Task; t != nil {
-		left = min(left, t.Deadline.Sub(h.r.now()))
-	}
-	return left
-}
+var errTaskDeadline = errors.Join(ports.ErrLimit, taskFailure("deadline"))
 
 // Only the driver changes message history. Concurrent control commands
 // can change the inbox, which is checked under the lock at the stop.
@@ -85,27 +79,20 @@ func (h *handle) checkStop(batch []ports.SessionEvent, a ports.TaskAssessment) [
 		a.Blocked = "deadline"
 	}
 	decision := s.DecideTask(a, h.r.cfg.Task.PauseAfterRound)
+	check := event.Data{Decision: &decision, Reason: a.Blocked}
 	if decision.Status == "continue" || decision.Status == "paused" {
-		// Future tool output is unknown. Require room for two requests
-		// at the current quote, then check the real wire on every step.
-		if s.Task.Goal != nil && !h.roomForRound() {
-			a.Blocked = "budget_exceeded"
-			decision = s.DecideTask(a, false)
+		budget := h.budget()
+		if s.BlockRound(&decision, budget) {
+			check.Budget = &budget
 		} else {
 			decision.Next = ports.CommandID(rand.Text())
 		}
 	}
-	batch = append(batch, event.New("task/checked", event.Data{Decision: &decision, Reason: a.Blocked, Digest: s.TaskAnchor(a)}))
+	check.Digest = s.TaskAnchor(a, check.Budget)
+	batch = append(batch, event.New("task/checked", check))
 	if decision.Next != "" {
 		input := event.TaskInput(decision.Missing)
-		batch = append(batch, event.New("command/accepted", event.Data{Command: decision.Next, Input: &input, Source: s.Subject, Untrusted: true, Digest: event.Digest([]any{"inject", input})}))
+		batch = append(batch, event.New("command/accepted", event.Data{Command: decision.Next, Input: &input, Source: s.Subject, Untrusted: true, Digest: inputDigest(input)}))
 	}
 	return batch
-}
-
-func (h *handle) roomForRound() bool {
-	reserved := h.s.Reservation
-	out := int64(h.r.cfg.MaxTokens)
-	_, cost, ok := event.Totals(reserved-out, out, h.r.cfg.Price)
-	return ok && h.budget().Exceeded(2*reserved, 2*cost) == ""
 }

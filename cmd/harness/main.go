@@ -25,7 +25,7 @@ import (
 const usage = `harness demo --offline [--session ID]
 harness run --session ID --prompt TEXT (--offline | --endpoint URL --model NAME)
 harness code --workspace DIR --dir STATE --session ID --endpoint URL --model NAME
-  [--action start|pending|approve|reject|cancel|resume|verify] [--prompt TEXT] [--token ID]
+  [--action start|pending|approve|reject|cancel|discard|resume|verify] [--prompt TEXT] [--token ID]
   [--require read:PATH | --require write:PATH] [--hook-trace] [--hook-read-only] [--stream | --live]
   [--goal [--goal-rounds N] [--goal-round-steps N] [--goal-steps N] [--goal-timeout DURATION] [--pause-after-round]]
   [--auto-compact [--context-tokens N]] [--repeat-reminder] [--correct-truncated] [--go-test] [--token-budget N --byte-upper-bound] [--conclusion RESULT --evidence ID]
@@ -102,8 +102,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) (err e
 		fs.BoolVar(&repeatReminder, "repeat-reminder", false, "Advise after 3, 5 and 8 identical reads or checks (repeat this flag on resume and approval)")
 		fs.BoolVar(&correctTruncated, "correct-truncated", false, "Request a complete tool batch once per turn after an output limit (extra step and usage, repeat on resume and approval)")
 		fs.BoolVar(&coding.goTest, "go-test", false, "Run approved tests and repair a reviewed Go package on macOS")
-		fs.StringVar(&coding.action, "action", "start", "start, pending, approve, reject, cancel, resume or verify")
-		fs.StringVar(&coding.token, "token", "", "Proposal token, paused input ID or verification reference")
+		fs.StringVar(&coding.action, "action", "start", "start, pending, approve, reject, cancel, discard, resume or verify")
+		fs.StringVar(&coding.token, "token", "", "Proposal token, paused or queued input ID, or verification reference")
 		fs.StringVar(&coding.conclusion, "conclusion", "", "Verification result (succeeded, failed or inconclusive)")
 		fs.StringVar(&coding.evidence, "evidence", "", "Verification evidence reference")
 		fs.Func("token-budget", "Positive session token limit, requires --byte-upper-bound", func(value string) error {

@@ -31,6 +31,7 @@ const (
 
 type workspace struct {
 	requirements       []string
+	taskHistory        func(context.Context) (ports.ReplayView, error)
 	readOnly           bool
 	root               *os.Root
 	lock               *os.File

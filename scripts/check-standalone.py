@@ -16,13 +16,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from verify_processes import execute, fingerprint, local_model, reject_downgrade, verify_fork, verify_processes, verify_queue
+from verify_processes import (
+    ANSWER, execute, fingerprint, local_model, reject_downgrade, verify_fork, verify_processes, verify_queue,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = "github.com/izhl/z-harness"
 VERSION = "v0.0.0"
 CONSUMER = "example.org/consumer"
+BEFORE_LIVE = "2db39cdac5bf2c2a479be9cc5db65d09b451b900"
+BEFORE_GOAL = "a544f3dedfe1b7539776ae5e749c832977ea6496"
+BASELINES = {BEFORE_LIVE: "PR 12 前", BEFORE_GOAL: "PR 22 合并后"}
 
 
 def check(condition, reason):
@@ -40,6 +45,7 @@ def environment(base):
         "TMPDIR": str(base / "tmp"),
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_TERMINAL_PROMPT": "0",
+        "GIT_NO_LAZY_FETCH": "1",
         "GOENV": "off",
         "GOAUTH": "off",
         "GOWORK": "off",
@@ -258,9 +264,149 @@ def verify_consumer(tmp, proxy, source, go_version, version, *, lifecycle=False,
                 for mode in ("drift", "unavailable"):
                     verify_queue(tmp / mode, env, probe, mode)
     check((client / "go.mod").read_text(encoding="utf-8") == mod, "消费方模块声明发生变化")
+    if not lifecycle:
+        original = fingerprint(source / "examples/embed")
+        actual = fingerprint(client)
+        check(all(actual.get(path) == digest for path, digest in original.items())
+              and set(actual) == set(original) | {Path("go.mod"), Path("go.sum")},
+              "升级改变了旧消费者源码")
 
 
-def verify_old_log(tmp, env, old, binary):
+def verify_bad_batch(tmp, env, root, previous, binary):
+    """只破坏旧制品合成日志副本的批尾摘要，两个读者均不得修复或追加。"""
+    damaged = tmp / "bad-batch"
+    shutil.copytree(root, damaged)
+    log, = damaged.rglob("*.jsonl")
+    lines = log.read_bytes().splitlines(keepends=True)
+    tail = json.loads(lines[-1])
+    check(tail["t"] == "commit" and tail["hash"], "缺少旧版批尾")
+    digest = tail["hash"].encode()
+    replacement = (b"0" if digest[:1] != b"0" else b"1") + digest[1:]
+    lines[-1] = lines[-1].replace(digest, replacement, 1)
+    log.write_bytes(b"".join(lines))
+    before = fingerprint(damaged)
+    for reader in (previous, binary):
+        for verb in ("replay", "resume"):
+            args = [reader, verb, "--dir", damaged, "--session", "history"]
+            if verb == "resume":
+                args.extend(["--offline", "--command", "unexpected", "--prompt", "unexpected"])
+            execute(args, tmp, env, None, failure="invalid session log")
+            check(fingerprint(damaged) == before, "损坏日志被改写")
+    print("新旧程序均拒绝回放和续写批尾摘要损坏的旧日志，文件不变", flush=True)
+
+
+def verify_goal_refusal(tmp, env, previous, binary):
+    """新制品写入有效 Goal，旧制品须在识别必需事件时停止。"""
+    root, work = tmp / "goal-state", tmp / "goal-work"
+    root.mkdir()
+    work.mkdir()
+    flags = ["--dir", root, "--workspace", work, "--session", "goal", "--goal", "--require", "read:item"]
+    with local_model(False) as (endpoint, _, requests):
+        cmd = [binary, "code", *flags, "--stream", "--endpoint", endpoint, "--model", "local", "--prompt", "inspect"]
+        result = subprocess.run(cmd, cwd=tmp, env=env, capture_output=True, timeout=25)
+        check(result.returncode == 1 and json.loads(result.stdout)["completion"]["reason"] == "no_progress",
+              "缺少预期的目标判定")
+        view = execute([binary, "replay", *flags], tmp, env, None)
+        check(view["task"]["goal"]["round"] == 1 and len(requests) == 1, "新制品未能回放目标")
+        before = fingerprint(root)
+        execute([previous, "replay", "--dir", root, "--session", "goal"], tmp, env,
+                None, failure="unsupported session event")
+        check(fingerprint(root) == before, "旧版回放改变了目标日志")
+        reject_downgrade(root, env, previous, "goal", "goal/configured")
+        check(len(requests) == 1, "拒绝降级时出现额外请求")
+
+
+def verify_summary_upgrade(tmp, env, previous, binary):
+    """还原旧版选择偏差，但新请求必须按原消息重新采样。"""
+    root, work = tmp / "summary-state", tmp / "summary-work"
+    root.mkdir()
+    work.mkdir()
+    source = json.dumps({"revision": "old", "content": "x" * 5000, "todo": "pending hinge"}, indent=2)
+    flags = ["--dir", root, "--session", "summary"]
+    with local_model(False, first_answer=source) as (endpoint, _, requests):
+        args = ["code", *flags, "--workspace", work, "--stream", "--endpoint", endpoint, "--model", "local",
+                "--auto-compact", "--context-tokens", "1100"]
+        for i in range(3):
+            report = execute([previous, *args, "--action", "resume" if i else "start", "--prompt", str(i)], tmp, env, None)
+        check(report["compact"]["policy"] == "local-summary/v1" and len(requests) == 3 and
+              b"reported_revision" in requests[-1][2] and b"pending hinge" not in requests[-1][2],
+              "未命中旧版摘要")
+        before = fingerprint(root)
+        old = execute([previous, "replay", *flags], tmp, env, None)
+        check(execute([binary, "replay", *flags], tmp, env, None) == old and before == fingerprint(root),
+              "旧版摘要无法等价重建")
+        report = execute([binary, *args, "--action", "resume", "--prompt", "new"], tmp, env, None)
+        updated = execute([binary, "replay", *flags], tmp, env, None)
+        check(report["compact"]["policy"] == "local-summary/v2" and len(requests) == 4 and
+              b"reported_revision" not in requests[-1][2] and b"pending hinge" in requests[-1][2] and
+              updated["messages"][:-2] == old["messages"] and any(m.get("content") == source for m in old["messages"]),
+              "升级后未按原始消息重建新摘要")
+    print("旧版 v1 摘要只读等价回放，续写使用 v2 并保留原始消息", flush=True)
+
+
+def verify_summary_rollback(tmp, env, previous, binary, *, stream, enabled):
+    """短会话从未选中摘要组，旧读者仍须识别新请求的策略边界。"""
+    scene = ("SSE" if stream else "JSON") + ("-auto" if enabled else "-off")
+    root, work = tmp / (scene + "-state"), tmp / (scene + "-work")
+    root.mkdir()
+    work.mkdir()
+    flags = ["--dir", root, "--session", "short"]
+    replay = ["replay", *flags]
+    with local_model(False, stream=stream) as (endpoint, _, requests):
+        args = ["code", *flags, "--workspace", work, "--endpoint", endpoint, "--model", "local"]
+        if stream:
+            args.append("--stream")
+        if enabled:
+            args.append("--auto-compact")
+
+        def unchanged(command, failure=None):
+            before, count = fingerprint(root), len(requests)
+            result = execute(command, tmp, env, None, failure=failure)
+            check(before and before == fingerprint(root) and len(requests) == count,
+                  f"{scene} {command[1]} 回放或拒绝时改动文件或发起请求")
+            return result
+
+        def write(writer, command, prompt, count, policy=None):
+            report = execute([writer, *command, prompt], tmp, env, None)
+            check(report["status"] == "completed" and len(requests) == count, f"{scene} 写入或请求次数异常")
+            path, accept, wire = requests[-1]
+            request = json.loads(wire)
+            expected = "text/event-stream" if stream else "application/json"
+            check(path == "/v1/chat/completions" and accept == expected and request["stream"] is stream and
+                  request["messages"][-1] == {"role": "user", "content": prompt},
+                  f"{scene} 请求模式或提示不符")
+            view = unchanged([writer, *replay])
+            check(view["status"] == "completed" and len(view["receipts"]) == count and
+                  view["messages"][-2]["content"] == prompt and view["messages"][-1]["content"] == ANSWER,
+                  f"{scene} 续写内容或收执不符")
+            context = view.get("context", {})
+            if enabled:
+                compact = report["compact"]
+                check(compact == context["auto"] and compact["policy"] == policy and
+                      compact.get("groups", []) == [] and compact["before_bytes"] == compact["wire_bytes"] == len(wire),
+                      f"{scene} 短请求未记录 {policy} 或选中了摘要组")
+            else:
+                check("compact" not in report and "auto" not in context, f"{scene} 意外开启了自动摘要")
+            return view
+
+        start = [*args, "--action", "start", "--prompt"]
+        resume = [*args, "--action", "resume", "--prompt"]
+        original = write(previous, start, "first", 1, "local-summary/v1")
+        check(unchanged([binary, *replay]) == original, f"{scene} 新读者未原样重建旧请求")
+        updated = write(binary, resume, "second", 2, "local-summary/v2")
+        check(updated["messages"][:-2] == original["messages"], f"{scene} 续写改变了原始消息")
+        if enabled:
+            for command in (replay, [*resume, "third"]):
+                unchanged([previous, *command], failure="needs_manual_repair\ninvalid session log")
+            check(unchanged([binary, *replay]) == updated, f"{scene} 拒绝降级后新版回放不一致")
+        else:
+            check(unchanged([previous, *replay]) == updated, f"{scene} 旧读者无法重建续写")
+            final = write(previous, resume, "third", 3)
+            check(unchanged([binary, *replay]) == final, f"{scene} 新版无法重建旧版续写")
+    print(f"{scene} 短会话升级及降级检查通过，共 {len(requests)} 次请求", flush=True)
+
+
+def verify_old_log(tmp, env, old, binary, revision):
     """由旧制品写入真实日志。候选只读回放后，沿原会话继续输入。"""
     previous = tmp / "old-harness"
     run(old, env, "go", "build", "-mod=readonly", "-o", previous, "./cmd/harness")
@@ -273,13 +419,26 @@ def verify_old_log(tmp, env, old, binary):
     current = json.loads(run(tmp, env, binary, "replay", *flags, capture=True))
     check(before == fingerprint(root) and all(current[k] == original[k] for k in original),
           "候选未能只读重建旧会话")
+    if revision in BASELINES:
+        verify_bad_batch(tmp, env, root, previous, binary)
     run(tmp, env, binary, "resume", *flags, "--offline", "--command", "after",
         "--prompt", "after", capture=True)
     view = json.loads(run(tmp, env, binary, "replay", *flags, capture=True))
     check(view["receipts"]["before"] == original["receipts"]["before"] and
           view["receipts"]["after"]["output"] == "after", "升级后续写丢失收执")
     print("旧制品真实加密日志的只读回放与续写通过", flush=True)
-    if (old / "cmd/harness/task.go").is_file():
+    if revision in BASELINES:
+        check(not {"task", "task_history", "past_tasks", "past_goals", "correction"}.intersection(view)
+              and "auto" not in view.get("context", {}) and len(view["messages"]) == 4 and
+              execute([previous, "replay", *flags], tmp, env, None) == view,
+              "普通旧会话被隐式升级或旧读者无法重建续写")
+        verify_goal_refusal(tmp, env, previous, binary)
+    if revision == BEFORE_GOAL:
+        verify_summary_upgrade(tmp, env, previous, binary)
+        for stream in (False, True):
+            for enabled in (False, True):
+                verify_summary_rollback(tmp, env, previous, binary, stream=stream, enabled=enabled)
+    if revision == BEFORE_GOAL or (old / "cmd/harness/task.go").is_file():
         verify_task_upgrade(tmp, env, previous, binary)
     return previous
 
@@ -302,11 +461,19 @@ def verify_task_upgrade(tmp, env, previous, binary):
         before = fingerprint(root)
         original = execute([previous, "replay", *flags], tmp, env, None)
         current = execute([binary, "replay", *flags], tmp, env, None)
+        # 保持原有全量等价断言。只允许新读者增加明确核验的结果范围。
+        if "scope" not in original["completion"]:
+            c = current["completion"]
+            first = {"task_number": 1, "history_end": 2, "status": "blocked", "reason": "no_progress"}
+            check(c.pop("scope") == "latest_task" and c.pop("task_number") == 1 and
+                  c.pop("first_task") == first and c.pop("tasks") == [first], "旧任务范围不符")
         check(original == current and len(requests) == 2 and fingerprint(root) == before,
               "升级改变了旧任务或触发了派发")
         incomplete(binary, "--action", "resume")
         updated = execute([binary, "replay", *flags], tmp, env, None)
         check(len(requests) == 4 and len(updated["task_history"]) == 4 and
+              "goal" not in updated["task"] and "past_goals" not in updated and
+              updated["completion"]["task_number"] == 2 and updated["completion"]["tasks"][1]["history_end"] == 4 and
               updated["task_history"][:2] == original["task_history"] and
               all(updated["receipts"][k] == v for k, v in original["receipts"].items()),
               "升级后续写改变了普通补问或旧收执")
@@ -446,7 +613,7 @@ def verify_upgrade(tmp, env, revision, proxy, version, binary, child):
     legacy = [fixtures / "inconsistent.go"] if preflight else []
     verify_consumer(tmp / "baseline", old_proxy, old, old_go, old_version, probes=probes + legacy)
     verify_consumer(tmp / "upgrade", proxy, old, old_go, version, probes=probes)
-    previous = verify_old_log(tmp, env, old, binary)
+    previous = verify_old_log(tmp, env, old, binary, revision)
     if probes:
         verify_history(tmp, env, "history", 2)
         print("旧制品分叉、整理、补偿日志只读重放与父子续写通过", flush=True)
@@ -488,19 +655,38 @@ def verify_upgrade(tmp, env, revision, proxy, version, binary, child):
         reject_downgrade(tmp.parent / "candidate/history", env, previous, "history", "整理", failure)
 
 
+def upgrade_paths(env, args):
+    if args.archive:
+        print("纯源码归档不含 Git 历史，升级验收需另外运行 Git 模式", flush=True)
+        return []
+    paths = {}
+    for ref in [*BASELINES, *args.baseline]:
+        try:
+            commit = run(ROOT, env, "git", "rev-parse", "--verify", "--end-of-options",
+                         ref + "^{commit}", capture=True).strip()
+        except subprocess.CalledProcessError:
+            raise SystemExit(f"缺少升级基线 {ref}，请提供完整本地历史") from None
+        check(ref not in BASELINES or commit == ref, f"基线解析结果不符 {ref}")
+        paths[commit] = BASELINES.get(commit, "附加基线")
+    for commit, label in paths.items():
+        print(f"升级路径 {label} {commit} → 候选", flush=True)
+    return list(paths)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--archive", action="store_true", help="在无 Git 元数据的源码归档中运行")
     mode.add_argument("--commit", help="只验证指定 Git 提交的归档，忽略工作树改动")
     parser.add_argument("--baseline", action="append", default=[],
-                        help="先在旧提交上验证旧应用，再原样兼容性复测。可指定多个历史提交")
+                        help="除 PR 12 前和 PR 22 合并基线外，再验证指定提交，可重复")
     args = parser.parse_args()
     check(not (args.archive and args.baseline), "无 Git 模式不能查找基线")
     with tempfile.TemporaryDirectory(prefix="harness-check-") as directory:
         tmp = Path(directory).resolve()
         env = environment(tmp / "core")
         source, proxy = tmp / "source", tmp / "proxy"
+        baselines = upgrade_paths(env, args)
         paths, go_version, version, timestamp = extract(source, env, args.archive, args.commit)
         before = fingerprint(source)
         make_proxy(proxy, source, paths, version, timestamp)
@@ -521,10 +707,11 @@ def main():
         child = None
         if (source / "examples/embed/history_test.go").is_file():
             child = verify_fork(tmp / "state", env, binary, replay)
-        for index, revision in enumerate(args.baseline):
+        for index, revision in enumerate(baselines):
             case = tmp / f"compat-{index}"
             case.mkdir()
             verify_upgrade(case, env, revision, proxy, version, binary, child)
+            print(f"升级通过 {BASELINES.get(revision, '附加基线')} {revision} → 候选", flush=True)
         check(before == fingerprint(source), "提取源码在验证期间发生变化")
         print("独立构建、模块依赖、双入口进程恢复和外部嵌入检查通过")
 

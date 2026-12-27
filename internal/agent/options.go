@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -23,6 +24,13 @@ func notify(o ports.Observer, m ports.Observation) {
 func configure(o *api.Options) error {
 	if n := o.Context.AutoCompactTokens; n != 0 && (n <= o.MaxTokens+o.Window.Margin || n > 1<<30) {
 		return ports.ErrConfig
+	}
+	if name := o.Context.VersionedTextTool; name != "" {
+		if o.Context.AutoCompactTokens == 0 || !slices.ContainsFunc(o.Tools, func(spec ports.ToolSpec) bool {
+			return spec.Definition.Name == name && spec.Class == ports.ReadOnly
+		}) {
+			return ports.ErrConfig
+		}
 	}
 	if !event.ValidWindowConfig(o.Window, o.MaxTokens) || !event.ValidWindowConfig(o.FailoverWindow, o.MaxTokens) {
 		return ports.ErrConfig
@@ -95,6 +103,9 @@ func extension(o api.Options) string {
 		fields = append(fields, o.Window, o.FailoverWindow)
 	}
 	if o.Context != (ports.ContextOptions{}) || o.AuthorizeContext != nil {
+		// The source is bound separately in AutoPolicy. Preserve the extension
+		// digest so existing sessions can continue without a source declaration.
+		o.Context.VersionedTextTool = ""
 		fields = append(fields, o.Context, o.AuthorizeContext != nil)
 	}
 	_, primary := o.Model.(ports.MeteredModel)
@@ -149,11 +160,16 @@ func (r *runtime) autoPolicy() *event.AutoPolicy {
 	if o.Context.AutoCompactTokens == 0 {
 		return nil
 	}
-	return &event.AutoPolicy{Version: event.CompactPolicy, Target: o.Context.AutoCompactTokens, Keep: max(1, o.Context.KeepRecent), Controlled: o.AuthorizeContext != nil}
+	return &event.AutoPolicy{Version: event.SummaryPolicy, VersionedTextTool: o.Context.VersionedTextTool, Target: o.Context.AutoCompactTokens, Keep: max(1, o.Context.KeepRecent), Controlled: o.AuthorizeContext != nil}
 }
 
 func (r *runtime) compatible(s *projection.State) bool {
-	if s.TextKeep() != r.textKeep() || !equalPolicy(s.Auto, r.autoPolicy()) {
+	p := r.autoPolicy()
+	if p != nil && s.Auto != nil && s.Auto.Version == event.CompactPolicy {
+		// A v1 session has no designated source. Never infer one on upgrade.
+		p.Version, p.VersionedTextTool = event.CompactPolicy, ""
+	}
+	if s.TextKeep() != r.textKeep() || !equalPolicy(s.Auto, p) {
 		return false
 	}
 	if s.Extension == "" {

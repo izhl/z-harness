@@ -9,6 +9,14 @@ import (
 // LedgerLimit 为会话、轮次和费用累计值的共同上界，配置可以进一步收紧。
 const LedgerLimit int64 = 1 << 62
 
+// DefaultTokenBudget 是未指定额度时会话和回合共用的 token 上限。
+const DefaultTokenBudget int64 = 1 << 20
+
+// HasDefaultLimits 只判断数值。显式指定同样的值仍然是硬预算。
+func HasDefaultLimits(sessionTokens, turnTokens, costMicros int64) bool {
+	return sessionTokens == DefaultTokenBudget && turnTokens == DefaultTokenBudget && costMicros == 0
+}
+
 // Variance 保留相对预留的有符号差额。超出累计容量的用量只留证，不伪造结算。
 type Variance = ports.BudgetVariance
 

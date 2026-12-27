@@ -50,24 +50,29 @@ func (w *workspace) enableChecks(cfg *api.Options, o codeOptions) error {
 			cfg.Window.MaxBytes = 1 << 20
 			cfg.HTTP.MaxResponseBytes = 1 << 20
 			cfg.SystemPrompt = workspacePrompt + "Read back a change when a final read is required." + workspaceSafety
-			policy := cfg.Policy
-			cfg.Policy = func(ctx context.Context, tenant ports.TenantID, id ports.SessionID, call ports.ToolCall) error {
-				if err := policy(ctx, tenant, id, call); err != nil {
-					return err
-				}
-				// Verification checks the original authority and arguments
-				// after a possible effect. Its old baseline may be gone.
-				if call.Name != "read" && o.action != "verify" {
-					return w.preview(call, &proposal{})
-				}
-				return nil
-			}
 		}
 	}
 	data, _ := json.Marshal([]any{version, w.profile, w.requirements})
 	cfg.Task.ID = fmt.Sprintf("%x", sha256.Sum256(data))
 	if o.action != "replay" {
-		cfg.Task.Check = w.assess
+		cfg.Task.Check = func(ctx context.Context, messages []ports.Message) ports.TaskAssessment {
+			return w.assess(ctx, messages, nil)
+		}
+		// Verification checks the original authority and arguments after a
+		// possible effect. The pre-write snapshot may no longer exist.
+		if o.action != "verify" {
+			policy := cfg.Policy
+			cfg.Policy = func(ctx context.Context, tenant ports.TenantID, id ports.SessionID, call ports.ToolCall) error {
+				if err := policy(ctx, tenant, id, call); err != nil {
+					return err
+				}
+				switch call.Name {
+				case "write", "edit", "check":
+					return w.checkApproval(ctx, call, o.goal)
+				}
+				return nil
+			}
+		}
 		if cfg.HTTP != nil && cfg.HTTP.APIKey != nil {
 			cfg.Profile += " env-key"
 		}
@@ -96,6 +101,71 @@ func contentDigest(content string) string { return fmt.Sprintf("%x", sha256.Sum2
 type fileEvidence struct {
 	latest        snapshot
 	read, written bool
+}
+
+const readBeforeWrite = "read_before_write"
+
+// A change can build on an earlier verified write as well as a read.
+// Never use a sibling in the proposed batch as its own prerequisite.
+func needsRead(calls []ports.ToolCall, files map[string]*fileEvidence) bool {
+	for _, c := range calls {
+		if c.Name != "write" && c.Name != "edit" {
+			continue
+		}
+		a, err := parseArgs(c.Name, c.Arguments)
+		if err != nil || a.Revision == "missing" {
+			continue
+		}
+		if f := files[a.Path]; f == nil || f.latest.Revision != a.Revision {
+			return true
+		}
+	}
+	return false
+}
+
+// Policy runs before review, on handoff and again at tool entry. Rebuild
+// the current task from the committed prefix, excluding the open group.
+// Every proposal shares the batch prerequisite, including a formatter
+// check that would otherwise leave an unapprovable ticket.
+func (w *workspace) checkApproval(ctx context.Context, c ports.ToolCall, goal bool) error {
+	if w.taskHistory == nil {
+		return ports.ErrDenied
+	}
+	v, err := w.taskHistory(ctx)
+	if err != nil {
+		return err
+	}
+	end := len(v.Messages) - 1
+	if v.Task == nil || v.Task.Start < 0 || v.Task.Start >= end || v.Messages[end].Role != "assistant" || len(v.Messages[end].ToolCalls) == 0 {
+		return ports.ErrDenied
+	}
+	files := make(map[string]*fileEvidence)
+	if collectEvidence(v.Messages[v.Task.Start:end], files) != "" || needsRead(v.Messages[end].ToolCalls, files) {
+		return ports.ErrDenied
+	}
+	if c.Name == "check" {
+		if goal {
+			return w.preview(c, &proposal{})
+		}
+		return nil
+	}
+	a, err := parseArgs(c.Name, c.Arguments)
+	if err != nil {
+		return err
+	}
+	current, err := w.current(a.Path)
+	if err != nil {
+		return err
+	}
+	before := snapshot{Revision: "missing"}
+	if f := files[a.Path]; f != nil {
+		before = f.latest
+	}
+	if current != before {
+		return ports.ErrDenied
+	}
+	_, err = current.proposed(c.Name, a)
+	return err
 }
 
 // The CLI produces canonical, complete JSON for these two result types.
@@ -167,6 +237,7 @@ func collectEvidence(messages []ports.Message, files map[string]*fileEvidence) s
 		if m.Role != "assistant" || len(messages) < len(m.ToolCalls) {
 			return "incomplete_batch"
 		}
+		missing := needsRead(m.ToolCalls, files)
 		seen := make(map[string]bool)
 		for _, call := range m.ToolCalls {
 			result := messages[0]
@@ -183,6 +254,9 @@ func collectEvidence(messages []ports.Message, files map[string]*fileEvidence) s
 				files[a.Path] = new(fileEvidence)
 			}
 			if reason := files[a.Path].record(call, result.Content); reason != "" {
+				if reason == "denied" && missing {
+					return readBeforeWrite
+				}
 				return reason
 			}
 		}
@@ -190,7 +264,7 @@ func collectEvidence(messages []ports.Message, files map[string]*fileEvidence) s
 	return ""
 }
 
-func (w *workspace) assess(ctx context.Context, messages []ports.Message) ports.TaskAssessment {
+func (w *workspace) assess(ctx context.Context, messages []ports.Message, pending *ports.Approval) ports.TaskAssessment {
 	files := make(map[string]*fileEvidence)
 	a := ports.TaskAssessment{Blocked: collectEvidence(messages, files)}
 	for path, f := range files {
@@ -219,19 +293,23 @@ func (w *workspace) assess(ctx context.Context, messages []ports.Message) ports.
 			a.Blocked = "read_only"
 		}
 	}
+	// Old sessions may already have a pending item that would now be denied.
+	if pending != nil && a.Blocked == "" && needsRead(pending.Calls, files) {
+		a.Blocked = readBeforeWrite
+	}
 	return a
 }
 
 func (w *workspace) completion(v ports.ReplayView) *completion {
 	t := v.Task
 	if t == nil || t.Start > len(v.Messages) {
-		return &completion{Status: "blocked", Reason: "missing_task"}
+		return &completion{Scope: "latest_task", Status: "blocked", Reason: "missing_task"}
 	}
 	messages := v.Messages[t.Start:]
 	if v.Pending != nil && len(messages) > 0 {
 		messages = messages[:len(messages)-1]
 	}
-	a := w.assess(context.Background(), messages)
+	a := w.assess(context.Background(), messages, v.Pending)
 	c := &completion{Status: "blocked", Reason: "missing_decision", Missing: a.Missing}
 	if t.Goal != nil {
 		for i := range w.requirements {
@@ -249,6 +327,9 @@ func (w *workspace) completion(v ports.ReplayView) *completion {
 		c.Reason = t.Failure
 	case v.Pending != nil && !time.Now().Before(v.Pending.Deadline):
 		c.Reason = "approval_expired"
+		if v.Pending.Deadline.Equal(t.Deadline) {
+			c.Reason = "deadline"
+		}
 	case a.Blocked != "":
 		c.Reason = a.Blocked
 	case v.Pending != nil:
@@ -288,6 +369,19 @@ func (w *workspace) completion(v ports.ReplayView) *completion {
 			}
 		}
 	}
+	if c.Reason == readBeforeWrite {
+		c.Hint = "Read the existing file in a separate tool batch in the same task, then use its revision for write or edit."
+		if v.Pending != nil && !v.Pending.Resolved() {
+			c.Hint = "Reject the blocked proposals or cancel the paused turn first. " + c.Hint
+		}
+	}
+	// Past tasks describe their handoff, while the latest result reflects
+	// this invocation's workspace and approval checks.
+	c.Scope, c.TaskNumber = "latest_task", len(v.PastTasks)+1
+	c.Tasks = append(slices.Clone(v.PastTasks), ports.TaskResult{
+		Number: c.TaskNumber, HistoryEnd: len(v.TaskHistory), Status: c.Status, Reason: c.Reason,
+	})
+	c.FirstTask = &c.Tasks[0]
 	return c
 }
 

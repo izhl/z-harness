@@ -1,6 +1,7 @@
 package event
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/izhl/z-harness/api/ports"
@@ -79,14 +80,50 @@ type Compaction struct {
 	Reverts    ports.EventSeq  `json:"reverts_seq,omitempty"`
 }
 
-const CompactPolicy = "local-summary/v1"
+// CompactPolicy remains the recovery code and legacy selection version.
+// SummaryPolicy requires an explicit source for versioned text.
+const (
+	CompactPolicy = "local-summary/v1"
+	SummaryPolicy = "local-summary/v2"
+)
 
 // AutoPolicy is recorded at creation so offline readers can validate selection.
 type AutoPolicy struct {
-	Version    string `json:"version"`
-	Target     int    `json:"target"`
-	Keep       int    `json:"keep"`
-	Controlled bool   `json:"controlled,omitempty"`
+	Version           string `json:"version"`
+	VersionedTextTool string `json:"versioned_text_tool,omitempty"`
+	Target            int    `json:"target"`
+	Keep              int    `json:"keep"`
+	Controlled        bool   `json:"controlled,omitempty"`
+}
+
+// Valid checks the session declaration before it can affect reconstruction.
+func (p AutoPolicy) Valid() bool {
+	if p.Keep < 1 || p.Keep > 1024 || p.Target <= 0 || p.Target > 1<<30 {
+		return false
+	}
+	switch p.Version {
+	case CompactPolicy:
+		return p.VersionedTextTool == ""
+	case SummaryPolicy:
+		return len(p.VersionedTextTool) <= 128
+	}
+	return false
+}
+
+// VersionedText accepts only the exact two-string encoding declared by
+// the host. A round trip rejects extra, duplicate, folded or malformed keys
+// and lossy decoding. All other outputs retain their original line boundaries.
+func VersionedText(raw string) (text, revision string) {
+	var value struct {
+		Revision string `json:"revision"`
+		Content  string `json:"content"`
+	}
+	if len(raw) <= 1<<20 && json.Unmarshal([]byte(raw), &value) == nil && validHash(value.Revision) && value.Content != "" {
+		if canonical, err := json.Marshal(value); err == nil && string(canonical) == raw {
+			return value.Content, value.Revision
+		}
+	}
+	return raw, ""
 }
 
 // AutoView binds the single recovery to the rejected attempt and its frozen

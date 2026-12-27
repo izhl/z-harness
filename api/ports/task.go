@@ -50,6 +50,38 @@ func (v ReplayView) PendingGoalRound() CommandID {
 	return ""
 }
 
+// DiscardableInput returns the head user command eligible for DiscardQueued.
+// An empty ID means there is no eligible input. Older checked sessions
+// can also have unclaimed input before the first turn or late steering
+// after completion. A runnable follow-up must still take its normal path.
+func (v ReplayView) DiscardableInput() CommandID {
+	if v.Pending != nil || len(v.Unverified) != 0 || len(v.Inbox) == 0 {
+		return ""
+	}
+	head := v.Inbox[0]
+	if head.ClaimSeq != 0 || head.Entry.Mode != FollowUp && head.Entry.Mode != Steering || v.Receipts[head.ID].Ack != "accepted" {
+		return ""
+	}
+	if n := len(v.TaskHistory); n > 0 && v.TaskHistory[n-1].Next == head.ID {
+		return ""
+	}
+	if v.Status == Ready && v.AwaitingFirstTask && v.Task == nil {
+		return head.ID
+	}
+	if v.Task == nil || v.Receipts[v.Task.Turn].Ack != "executed" {
+		return ""
+	}
+	switch v.Status {
+	case Failed, Canceled, Interrupted:
+		return head.ID
+	case Completed:
+		if head.Entry.Mode == Steering {
+			return head.ID
+		}
+	}
+	return ""
+}
+
 // TaskAssessment lists outstanding requirements in increasing order.
 // Blocked is a short diagnostic code for unreliable or forbidden work.
 type TaskAssessment struct {
@@ -77,6 +109,16 @@ type TaskDecision struct {
 	Round      int        `json:"round,omitempty"`
 	RoundSteps int        `json:"round_steps,omitempty"`
 	Added      []int      `json:"added,omitempty"`
+}
+
+// TaskResult summarizes one started user task at handoff. Number is
+// one-based. HistoryEnd is the exclusive end in ReplayView.TaskHistory.
+// A task that failed before any stop can have an empty history range.
+type TaskResult struct {
+	Number     int    `json:"task_number"`
+	Status     string `json:"status"`
+	Reason     string `json:"reason"`
+	HistoryEnd int    `json:"history_end"`
 }
 
 // TaskProgress spans any automatic follow-ups to one user command.

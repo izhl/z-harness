@@ -75,19 +75,36 @@ Read `completion.status` alongside the original runtime `status`. A natural answ
 
 A running command exits 1 on an incomplete stop or error. It can exit 0 at a valid approval wait. Successful `pending`, `replay`, `cancel` and final `verify` commands report their own success. A manual verification can resolve an unknown write without establishing a successful tool result. A rejection prevents further requests for the task. Cancel any remaining pending group or settle the other decisions. A canceled or rejected result can be recorded without tool dispatch.
 
+### Task result scope
+
+For both checked tasks and goals, `completion.scope` is `latest_task`. The existing `completion.status`, reason and evidence apply to the **latest started user task**. To check the original assignment, require `completion.first_task.status == "completed"`. This is task 1 of the session even after restart. If no task has started, `missing_task` has no number or result list.
+
+`completion.task_number` counts tasks from 1. `completion.tasks` lists each number, status, reason and `history_end` in start order. Slice `task_history` from the preceding end (initially 0) up to but excluding this end to obtain the task's natural stops. A failure can have no stops. Steering, automatic feedback and additional goal rounds stay in the same task. Only a started user follow-up gets a new number. Numbers convey no control authority.
+
+The first result is also the latest for a single task. Earlier results record the outcome at handoff. The latest result incorporates current workspace checks. Full replay, pending, resume and progress pages with the checked contract report the same scope. A progress page carries the assessment even when its cursor excludes earlier decisions. Live reports omit control IDs.
+
+| Started tasks in order | Latest status | First task | Run exit without other errors |
+| --- | --- | --- | --- |
+| Missing evidence when `/follow` takes priority, then success | `completed` | `blocked / follow_up_queued` | 0 |
+| Success, then a follow-up with no progress | `blocked` | `completed / satisfied` | 1 |
+
+A valid pause can also exit 0. Use the numbered result for the task you intend to accept. Later tasks cannot supply evidence to earlier ones.
+
 ### Evidence and limits
 
 - Only complete, ordered tool groups from this user task count. A read must return the actual contents and revision. An approved whole-file write or unique edit must create or change the file. Its receipt contains the new revision, content SHA-256 and change indicator. Read an existing target in this task before changing it. A change invalidates a previous read, so require a fresh read of the final version when both operations name one file.
+- For an existing file, finish a separate read batch before requesting a write or edit. A verified change in the same task can supply the next revision. A revision from a previous user task or a read in the proposed batch cannot. The CLI checks this before requesting approval and again at handoff and execution. A missing write prerequisite blocks every proposal in that batch, including `check`. Independent reads can still run. If `completion.reason` is `read_before_write`, follow `completion.hint` in a fresh task. Reject or cancel any blocked proposal left by an older version. Exclusive creation with revision `missing` still needs approval.
 - The CLI compares the latest observations to current bytes and file identities, including inputs. A changed input, stale target or unavailable file can block progress. After an external change, replay can show a historical completion alongside `input_changed`. This check cannot prove that the model used the data correctly, detect every temporary change or guarantee future contents. Keep concurrent writers out.
 - Missing items can trigger at most two follow-ups. Each names only outstanding numbers and operation kinds with fixed instructions. Earlier conversation and tool history remain in the normal request. A follow-up must resolve at least one previously missing item to earn another. No follow-up starts with fewer than two steps left. Steering stays in the current task. A queued user follow-up takes precedence and starts a new evidence boundary.
 - Each task has 25 steps, one attempt per step and a 30-minute absolute deadline including approvals and process gaps. Each approval also has its own ten-minute limit. Truncation correction and a smaller request after a confirmed context rejection can each consume one extra step per task when enabled. All requests share the session ledger. Check `task.steps`, `task.feedback`, `task.attempts`, `task.tool_dispatches` and `task.tool_results`. A reservation or dispatch record alone cannot establish network delivery or execution. Estimated tokens are separate from measured input and output.
+- For both ordinary checked tasks and goals, handle `request_timeout` when the native request expires first and `deadline` when the absolute task deadline wins. An earlier approval expiry yields `approval_timeout`. A later cancellation may close the turn as `canceled` while the attempt keeps its first timeout. Inspect `task.attempts` as well as `task.failure`. Replay keeps recorded reasons, including earlier `budget_exceeded` classifications. Update consumers that enumerate reason codes before upgrading writers.
 - Replay needs no model configuration or credentials. It rechecks local files without running tools or hooks. Add `--after SEQ` with the last delivered cursor to receive only later progress and the current assessment. Keep the original workspace and formatter available. See [compatibility and recovery](log-compatibility.md#task-checks).
 
 Run `go test -count=1 -v -run '^TestTask' ./cmd/harness ./internal/agent` for synthetic JSON and SSE examples, approval handoffs, interruption points and negative cases.
 
 ## Coding goals
 
-Use `--goal` on a **new** session to give one task several bounded rounds. A step is one model request opportunity. A round is a turn with its own command and receipt. A natural answer ends the round after any steering is consumed. Accept the goal only when **`completion.status` is `completed`**. A turn receipt of `completed` alone can accompany missing evidence, a pause or a blocked goal.
+Use `--goal` on a **new** session to give one task several bounded rounds. A step is one model request opportunity. A round is a turn with its own command and receipt. A natural answer ends the round after any steering is consumed. Accept a goal only when its [numbered result](#task-result-scope) is `completed`. For a single goal check `completion.status`. A turn receipt of `completed` alone can accompany missing evidence, a pause or a blocked goal.
 
 For example, use a trusted local endpoint and run the commands separately. The model may finish in fewer rounds or ask for approval at a different point. Inspect the current report before choosing an action.
 
@@ -128,7 +145,7 @@ The ordered conditions assign one-based numbers and bind the session. Order does
 | `--goal-steps` | 24 | 2–25 across the goal |
 | `--goal-timeout` | 15m | Positive Go duration up to 30m |
 
-The first limit reached wins. A new round needs two remaining steps and room in the ledger for two reservations at the latest quote. This conservative check can stop early. Actual request sizes can grow, so every dispatch still needs its own preflight. Each step allows one attempt, 1,024 output tokens and up to two minutes. The CLI limits request and response bodies to 1 MiB each. [Session budgets](#session-token-budget), tool limits and the ten-minute approval cap still apply. The absolute goal deadline also bounds approvals and includes process gaps. Optional argument correction and context recovery can each consume one extra step **per goal**, within the round and total limits. The existing restrictions on recovery of a corrective request still apply.
+The first limit reached wins. A new round needs two remaining steps and room in the ledger for two reservations at the latest quote. If this check stops the goal with `budget_exceeded`, the completed round keeps its verified `added` and cumulative `reached` items. Actual request sizes can grow, so every dispatch still needs its own preflight. Each step allows one attempt, 1,024 output tokens and up to two minutes. The CLI limits request and response bodies to 1 MiB each. [Session budgets](#session-token-budget), tool limits and the ten-minute approval cap still apply. The absolute goal deadline also bounds approvals and includes process gaps. When it expires first, the reason is `deadline`, including during a model request or an approval pause. A model request that times out independently reports `request_timeout`. An earlier approval timeout still reports `approval_timeout` after settlement. Optional argument correction and context recovery can each consume one extra step **per goal**, within the round and total limits. The existing restrictions on recovery of a corrective request still apply.
 
 | Report | Interpretation |
 | --- | --- |
@@ -137,10 +154,11 @@ The first limit reached wins. A new round needs two remaining steps and room in 
 | `continue / missing` | A continuation was accepted. Recovery can claim an intact, unsent command. |
 | `no_progress`, `follow_up_queued` | No new condition was satisfied, or user work took priority. |
 | `step_limit`, `round_step_limit`, `round_limit`, `deadline`, `budget_exceeded` | Insufficient resources. Restarting cannot replenish them. |
+| `request_timeout`, `approval_timeout` | The request or approval window expired before the task deadline. |
 | `input_changed`, `stale_proposal`, `approval_rejected`, `denied`, `canceled` | Inspect the files and decisions. No new goal round is scheduled. |
 | `unfinished_turn`, `pending_handoff`, `needs_verification`, `outcome_unknown` | Inspect the log before recovery. Uncertain dispatches are never automatically repeated. Inconsistent batches can fail replay outright. |
 
-Running exits 0 on success or a valid pause, and 1 on a blocked goal or error. Successful inspection, cancellation and final verification report their own success. A terminal resume without work leaves the log untouched. Replay requires the workspace, formatter, local state and ordered goal contract. Omit model settings and credentials. Add `--after SEQ` for the committed progress suffix. Cursors count **session event sequences**, including hidden events. Save the last sequence delivered. Each goal `task/checked` progress event includes the round, its step count and reason.
+Running exits 0 on success or a valid pause of the latest goal, and 1 on a blocked latest goal or error. Successful inspection, cancellation and final verification report their own success. A terminal resume without work leaves the log untouched. Replay requires the workspace, formatter, local state and ordered goal contract. Omit model settings and credentials. Add `--after SEQ` for the committed progress suffix. Cursors count **session event sequences**, including hidden events. Save the last sequence delivered. Each goal `task/checked` progress event includes the round, its step count and reason.
 
 Inspect `task.attempts` for reservations, recorded dispatch, response start, usage or estimate, settlement and outcome. A recorded dispatch can precede a hook veto. An unknown price is reported as `unknown`. See [migration and recovery](log-compatibility.md#goal-rounds). Run `go test -count=1 -v -run 'TestGoal|TestTaskApprovalRecovery' ./cmd/harness ./internal/agent` for deterministic loopback and fault-injection tests.
 

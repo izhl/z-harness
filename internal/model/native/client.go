@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -22,6 +24,10 @@ import (
 
 // ErrContextLength 只标识提供方明确返回的输入超窗。
 var ErrContextLength = errors.New("provider context length exceeded")
+
+// ErrRequestTimeout identifies the request timer even if a callback
+// returns after the enclosing turn has also ended.
+var ErrRequestTimeout = fmt.Errorf("request timeout: %w", context.DeadlineExceeded)
 
 type Client struct {
 	// DetectIncomplete enables inspection of discarded length frames.
@@ -93,10 +99,15 @@ func (c *Client) SendDeltas(ctx context.Context, payload json.RawMessage, onStar
 
 // SendWithDispatch 在凭据校验后、唯一一次 RoundTrip 前同步取得本次发送许可。
 // 许可仅属于本次调用，不能保存在跨会话共享的 Client 上。
-func (c *Client) SendWithDispatch(ctx context.Context, payload json.RawMessage, dispatch func(context.Context) error, onStart func() error, delta func(string) error) (ports.ModelResponse, error) {
+func (c *Client) SendWithDispatch(ctx context.Context, payload json.RawMessage, dispatch func(context.Context) error, onStart func() error, delta func(string) error) (answer ports.ModelResponse, err error) {
 	var zero ports.ModelResponse
-	ctx, cancel := context.WithTimeout(ctx, c.opts.Timeout)
+	ctx, cancel := context.WithTimeoutCause(ctx, c.opts.Timeout, ErrRequestTimeout)
 	defer cancel()
+	defer func() {
+		if context.Cause(ctx) == ErrRequestTimeout && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+			err = ErrRequestTimeout
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
@@ -159,7 +170,7 @@ func (c *Client) readResponse(resp *http.Response, delta func(string) error) (po
 	switch {
 	case resp.StatusCode == http.StatusBadRequest || c.DetectOverflow && resp.StatusCode == http.StatusRequestEntityTooLarge:
 		status := &ports.ModelHTTPError{StatusCode: resp.StatusCode}
-		if contextExceeded(resp, limit, c.DetectOverflow) {
+		if errors.Is(readContextError(resp, limit, c.DetectOverflow), ErrContextLength) {
 			return zero, errors.Join(status, ErrContextLength)
 		}
 		return zero, status
@@ -167,6 +178,14 @@ func (c *Client) readResponse(resp *http.Response, delta func(string) error) (po
 		return zero, ports.ErrModelTooLarge
 	case resp.StatusCode < 200 || resp.StatusCode >= 300:
 		return zero, &ports.ModelHTTPError{StatusCode: resp.StatusCode}
+	case c.DetectOverflow && c.opts.Stream && resp.StatusCode == http.StatusOK:
+		// A streaming endpoint can reject the request with a JSON document.
+		// Never deliver a JSON success as SSE or wait for EOF on a live stream.
+		if types := resp.Header.Values("Content-Type"); len(types) == 1 {
+			if media, _, err := mime.ParseMediaType(types[0]); err == nil && media == "application/json" {
+				return zero, readContextError(resp, limit, true)
+			}
+		}
 	}
 	body, wire, err := responseBody(resp, limit)
 	if err != nil {
@@ -221,15 +240,24 @@ func (r *responseReader) Read(p []byte) (int, error) {
 }
 
 // 只匹配完整、无重复键的结构化错误码。正文不进入错误或日志。
-func contextExceeded(resp *http.Response, limit int64, exclusive bool) bool {
+func readContextError(resp *http.Response, limit int64, exclusive bool) error {
 	limit = min(limit, 64<<10)
-	r, _, err := responseBody(resp, limit)
+	r, wire, err := responseBody(resp, limit)
 	if err != nil {
-		return false
+		return err
 	}
 	defer r.Close()
-	data, err := io.ReadAll(io.LimitReader(r, limit+1))
-	return err == nil && int64(len(data)) <= limit && contextError(data, exclusive)
+	data, err := io.ReadAll(&responseReader{R: r, N: limit + 1})
+	if errors.Is(err, ports.ErrModelTooLarge) || wire != nil && wire.N == 0 {
+		return ports.ErrModelTooLarge
+	}
+	if err != nil || len(data) == 0 {
+		return ports.ErrModelTruncated
+	}
+	if contextError(data, exclusive) {
+		return ErrContextLength
+	}
+	return ports.ErrModelProtocol
 }
 
 func contextError(data []byte, exclusive bool) bool {

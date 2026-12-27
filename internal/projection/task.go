@@ -75,6 +75,17 @@ func (s *State) DecideTask(a ports.TaskAssessment, pause bool) ports.TaskDecisio
 	return d
 }
 
+// BlockRound applies the scheduling limit only to an eligible goal.
+// The last reservation is the quote for two more requests. Each actual
+// dispatch still needs its own preflight.
+func (s *State) BlockRound(d *ports.TaskDecision, b event.Budget) bool {
+	if s.Task.Goal == nil || d.Status != "continue" && d.Status != "paused" || b.Exceeded(2*s.Reservation, 2*s.reservedCost) == "" {
+		return false
+	}
+	d.Status, d.Reason = "blocked", "budget_exceeded"
+	return true
+}
+
 // ValidTaskAssessment rejects ordinals outside the bound contract.
 func (s *State) ValidTaskAssessment(a ports.TaskAssessment) bool {
 	return event.ValidAssessment(a) && (s.Task.Goal == nil || len(a.Missing) == 0 ||
@@ -83,8 +94,36 @@ func (s *State) ValidTaskAssessment(a ports.TaskAssessment) bool {
 
 // TaskAnchor binds the verdict to the original inputs, tool history and
 // resource ledger immediately before the terminal batch.
-func (s *State) TaskAnchor(a ports.TaskAssessment) string {
-	return event.Digest([]any{s.TaskConfig, s.Task, s.Binding, s.Extension, s.HistoryDigest(), s.ChargedTokens, s.LastSeq, a})
+func (s *State) TaskAnchor(a ports.TaskAssessment, budget *event.Budget) string {
+	fields := []any{s.TaskConfig, s.Task, s.Binding, s.Extension, s.HistoryDigest(), s.ChargedTokens, s.LastSeq, a}
+	// Older stops only bound the assessment, including any host veto.
+	if budget != nil {
+		fields = append(fields, budget)
+	}
+	return event.Digest(fields)
+}
+
+// The same limits must admit the open reservation before settlement
+// and explain the recorded balance afterwards. A zero cost limit still
+// uses the ledger ceiling, so its recorded balance may be negative.
+func (s *State) validRoundBudget(b event.Budget, settled event.Data) bool {
+	if settled.Attempt == "" || settled.Attempt != s.Attempt || b.SessionLimit < 1 || b.TurnLimit < 1 || b.CostLimit < 0 {
+		return false
+	}
+	if !b.Hard && !event.HasDefaultLimits(b.SessionLimit, b.TurnLimit, b.CostLimit) {
+		return false
+	}
+	if b.Hard && (s.Frozen.Window == nil || s.Frozen.Window.Method == ports.TokensUnknown) {
+		return false
+	}
+	before := b
+	before.SessionLeft = b.SessionLimit - s.ChargedTokens
+	before.TurnLeft = b.TurnLimit - s.TurnTokens
+	before.CostLeft = b.CostLimit - s.CostMicros
+	return before.Exceeded(s.Reservation, s.reservedCost) == "" &&
+		b.SessionLeft == before.SessionLeft-settled.Tokens &&
+		b.TurnLeft == before.TurnLeft-settled.Tokens &&
+		b.CostLeft == before.CostLeft-settled.Cost
 }
 
 // A natural stop, its receipt, the verdict and any feedback acceptance
@@ -93,9 +132,13 @@ func (s *State) validTaskBatch(batch []ports.EventEnvelope) bool {
 	var checked, completed, stepEnd bool
 	var declared []ports.ToolCall
 	var results int
-	var d event.Data
+	var d, settled event.Data
 	for i, e := range batch {
 		switch e.Type {
+		case "budget/settled":
+			if json.Unmarshal(e.Payload, &settled) != nil {
+				return false
+			}
 		case "assistant/message-committed":
 			var answer event.Data
 			if json.Unmarshal(e.Payload, &answer) != nil || answer.Message == nil {
@@ -136,10 +179,13 @@ func (s *State) validTaskBatch(batch []ports.EventEnvelope) bool {
 				return false
 			}
 			a := ports.TaskAssessment{Missing: d.Decision.Missing, Blocked: d.Reason}
-			if !s.ValidTaskAssessment(a) || d.Digest != s.TaskAnchor(a) {
+			if !s.ValidTaskAssessment(a) || d.Digest != s.TaskAnchor(a, d.Budget) {
 				return false
 			}
 			want := s.DecideTask(a, d.Decision.Status == "paused")
+			if b := d.Budget; b != nil && (!s.validRoundBudget(*b, settled) || !s.BlockRound(&want, *b)) {
+				return false
+			}
 			if want.Status == "continue" || want.Status == "paused" {
 				want.Next = d.Decision.Next
 				if want.Next == "" || i+2 != len(batch) || batch[i+1].Type != "command/accepted" {
@@ -162,8 +208,31 @@ func (s *State) validTaskBatch(batch []ports.EventEnvelope) bool {
 	return checked == completed && len(declared) == 0 && (results == 0 || results == len(s.Calls) && stepEnd)
 }
 
-func (s *State) startTask(d event.Data) bool {
-	if len(s.Inbox) == 0 || s.Inbox[0].ID != d.Command || s.Inbox[0].Entry.Mode == ports.Steering {
+// Before append the new input may still be in this batch. Never let it
+// displace a previously accepted head, even before Task exists.
+func (s *State) validTaskClaim(batch []ports.SessionEvent) bool {
+	if s.Turn != "" || s.Claim != nil || s.Status == ports.NeedsVerification {
+		return false
+	}
+	var head ports.QueuedInput
+	if len(s.Inbox) != 0 {
+		head = s.Inbox[0]
+	} else {
+		var accepted event.Data
+		if len(batch) != 3 || batch[0].Type != "command/accepted" || json.Unmarshal(batch[0].Payload, &accepted) != nil || accepted.Input == nil {
+			return false
+		}
+		head = ports.QueuedInput{ID: accepted.Command, Entry: *accepted.Input}
+		batch = batch[1:]
+	}
+	var start, claim event.Data
+	return len(batch) == 2 && batch[0].Type == "turn/started" && batch[1].Type == "inbox/spliced" &&
+		json.Unmarshal(batch[0].Payload, &start) == nil && json.Unmarshal(batch[1].Payload, &claim) == nil &&
+		claim.Command == start.Command && claim.Result == "claim" && s.canStartTask(head, start)
+}
+
+func (s *State) canStartTask(head ports.QueuedInput, d event.Data) bool {
+	if head.ID == "" || head.ID != d.Command || head.Entry.Mode == ports.Steering || d.Deadline <= 0 {
 		return false
 	}
 	if last := s.lastCheck(); last.Next == d.Command {
@@ -171,22 +240,46 @@ func (s *State) startTask(d event.Data) bool {
 			d.Deadline != s.Task.Deadline.UnixNano() || s.Receipts[last.Turn].Status != ports.Completed {
 			return false
 		}
+		if g := s.Task.Goal; g != nil {
+			return g.Round < g.MaxRounds && s.Task.Limit-s.Task.Steps >= 2
+		}
+	}
+	return true
+}
+
+func (s *State) startTask(d event.Data) bool {
+	if len(s.Inbox) == 0 || !s.canStartTask(s.Inbox[0], d) {
+		return false
+	}
+	if s.lastCheck().Next == d.Command {
 		s.Task.Turn = d.Command
 		if g := s.Task.Goal; g != nil {
-			if g.Round >= g.MaxRounds || s.Task.Limit-s.Task.Steps < 2 {
-				return false
-			}
 			g.Round++
 			g.RoundSteps = 0
 		}
 		return true
 	}
-	if d.Deadline <= 0 {
-		return false
+	if previous := s.Task; previous != nil {
+		// A failed turn can lack a natural stop. Count starts, not decisions
+		// or accepted commands, and never borrow a verdict from another turn.
+		result := ports.TaskResult{Number: len(s.PastTasks) + 1, HistoryEnd: len(s.TaskHistory), Status: "blocked", Reason: previous.Failure}
+		if result.Reason == "" {
+			last := s.lastCheck()
+			switch {
+			case last.Task != previous.ID || last.Turn != previous.Turn:
+				result.Reason = "missing_decision"
+			case last.Next != "" && s.Receipts[last.Next].Status == ports.Canceled:
+				result.Reason = "canceled"
+			default:
+				result.Status, result.Reason = last.Status, last.Reason
+			}
+		}
+		s.PastTasks = append(s.PastTasks, result)
+		if previous.Goal != nil {
+			s.PastGoals = append(s.PastGoals, *previous)
+		}
 	}
-	if s.Task != nil && s.Task.Goal != nil {
-		s.PastGoals = append(s.PastGoals, *s.Task)
-	}
+	s.AwaitingFirstTask = false
 	s.Task = &ports.TaskProgress{ID: d.Command, Turn: d.Command, Start: len(s.Messages), Deadline: time.Unix(0, d.Deadline).UTC(), Limit: s.TaskConfig.Steps}
 	if s.TaskConfig.ValidGoal() {
 		s.Task.Goal = &ports.GoalProgress{GoalLimits: s.TaskConfig.Goal, Round: 1}
@@ -205,6 +298,7 @@ func (s *State) taskEvent(kind string, d event.Data) error {
 			return ports.ErrCorrupt
 		}
 		s.TaskConfig = d.Task
+		s.AwaitingFirstTask = true
 		return nil
 	}
 	if s.TaskConfig == nil {
