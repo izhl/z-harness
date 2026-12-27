@@ -98,4 +98,4 @@ In a review, point to the changed line, describe the triggering input or interle
 
 See the [credential budget tests](../../../test/credential_budget_test.go) for these cases. Follow the [contribution guide](../../../CONTRIBUTING.md) and [merge rules](../../../GOVERNANCE.md#merging-changes).
 
-The [SGLang-Omni coding guide](https://github.com/sgl-project/sglang-omni/blob/b8427189d62467309664c65c37b3c4ba3fa14dd8/.claude/skills/code-review/coding-style.md) inspired the review topics. For general Go idioms, see [Go Code Review Comments](https://go.dev/wiki/CodeReviewComments).
+For general Go idioms, see [Go Code Review Comments](https://go.dev/wiki/CodeReviewComments).
