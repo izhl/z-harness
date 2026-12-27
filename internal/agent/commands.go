@@ -64,22 +64,30 @@ func (h *handle) Inject(ctx context.Context, id ports.CommandID, entry ports.Inb
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed() && h.s.Pending != nil && !h.closing && entry.Mode != "" {
+		sid, reference := h.s.SessionID, h.s.Pending.Reference
 		h.mu.Unlock()
-		receipt, err := h.r.queuePaused(ctx, h.s.SessionID, id, entry)
+		receipt, err := h.r.queuePaused(ctx, sid, reference, id, entry)
 		h.mu.Lock()
 		return receipt, err
 	}
-	return h.injectLocked(ctx, id, entry)
+	return h.injectLocked(ctx, id, entry, false)
 }
 
-func (h *handle) injectLocked(ctx context.Context, id ports.CommandID, entry ports.InboxEntry) (ports.CommandReceipt, error) {
+func inputDigest(entry ports.InboxEntry) string {
+	return event.Digest([]any{"inject", entry})
+}
+
+func (h *handle) injectLocked(ctx context.Context, id ports.CommandID, entry ports.InboxEntry, queueOnly bool) (ports.CommandReceipt, error) {
 	var zero ports.CommandReceipt
-	digest := event.Digest([]any{"inject", entry})
+	digest := inputDigest(entry)
 	if !h.available() {
 		return zero, ports.ErrClosed
 	}
 	if receipt, ok, err := duplicate(h.s, id, digest); ok || err != nil {
 		return receipt, err
+	}
+	if queueOnly && !h.acceptsQueue() {
+		return zero, ports.ErrBusy
 	}
 	if err := h.r.checkCommand(ctx, h.s.SessionID, id, digest); err != nil {
 		return zero, err
@@ -89,7 +97,8 @@ func (h *handle) injectLocked(ctx context.Context, id ports.CommandID, entry por
 	}
 	queued := event.New("command/accepted", event.Data{Command: id, Digest: digest, Input: &entry, Source: h.r.cfg.Subject, Untrusted: true})
 	if h.active != nil || h.s.Turn != "" || entry.Mode == ports.Steering || entry.Mode == ports.FollowUp && h.s.Status != ports.Completed {
-		if entry.Mode == "" {
+		// A driver can still be active after committing the terminal batch.
+		if entry.Mode == "" || !queueOnly && h.s.TaskConfig != nil && !h.acceptsQueue() {
 			return zero, ports.ErrBusy
 		}
 		if err := h.write(ctx, false, queued); err != nil {
@@ -97,13 +106,17 @@ func (h *handle) injectLocked(ctx context.Context, id ports.CommandID, entry por
 		}
 		return h.s.Receipts[id], nil
 	}
-	if h.s.Task != nil && len(h.s.Inbox) > 0 {
+	if h.s.TaskConfig != nil && len(h.s.Inbox) > 0 {
 		return zero, ports.ErrBusy
 	}
 	if err := h.begin(ctx, id, queued); err != nil {
 		return zero, err
 	}
 	return h.runAndWait(ctx, id, time.Time{}, h.s.Task != nil)
+}
+
+func (h *handle) acceptsQueue() bool {
+	return h.s.Turn != "" && !h.s.Canceled && (h.s.Pending == nil || h.r.now().Before(h.s.Pending.Deadline))
 }
 
 // 一旦持久接收，调用方的等待期限与执行生命周期分离。显式 Cancel 才撤销本轮。

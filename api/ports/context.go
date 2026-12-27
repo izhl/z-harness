@@ -6,11 +6,15 @@ import "errors"
 type ContextOptions struct {
 	// AutoCompactTokens sets a local context target including reserved output.
 	// Zero disables local summaries and recovery. This estimate grants no budget.
-	AutoCompactTokens int  `json:"auto_compact_tokens,omitempty"`
-	ExcerptBytes      int  // 非零时主动缩短长结果。仅配置窗口时，在压力阈值触发。
-	KeepRecent        int  // 工具按完整助手步骤、文本按已完成问答分别保护，默认 1。
-	Tools             bool // 注册 context_read 和 context_propose，须显式授权。
-	TextSummaries     bool `json:"text_summaries,omitempty"` // 允许宿主提交旧文本轮次摘要，须配置 AuthorizeContext。
+	AutoCompactTokens int `json:"auto_compact_tokens,omitempty"`
+	// VersionedTextTool optionally names one read-only tool whose successful
+	// output is canonical JSON with revision (64 hex digits) and content
+	// strings, in that order. Requires automatic summaries. Zero selects none.
+	VersionedTextTool string `json:"versioned_text_tool,omitempty"`
+	ExcerptBytes      int    // 非零时主动缩短长结果。仅配置窗口时，在压力阈值触发。
+	KeepRecent        int    // 工具按完整助手步骤、文本按已完成问答分别保护，默认 1。
+	Tools             bool   // 注册 context_read 和 context_propose，须显式授权。
+	TextSummaries     bool   `json:"text_summaries,omitempty"` // 允许宿主提交旧文本轮次摘要，须配置 AuthorizeContext。
 }
 
 var ErrContextRejected = errors.New("context change rejected")

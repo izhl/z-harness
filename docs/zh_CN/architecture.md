@@ -22,7 +22,7 @@ Go application / cmd/harness
 
 | 阶段 | 持久事实与约束 |
 | --- | --- |
-| 接收 | `command/accepted` 持久入队，`inbox/spliced` 标记领取。新消息与逻辑请求同批接纳。同一会话相同 ID 和内容返回原回执，同 ID 异文报 `ErrCommandConflict`。忙时显式使用 `Steering` 或 `FollowUp` 排队。 |
+| 接收 | `command/accepted` 持久入队，`inbox/spliced` 标记领取。新消息与逻辑请求同批接纳。同一会话相同 ID 和内容返回原回执，同 ID 异文报 `ErrCommandConflict`。`LiveRuntime.Queue` 要求显式使用 `Steering` 或 `FollowUp`。只有新 ID 需要开放回合。输入过滤和权限检查通过后，已接收的 ID 在重启后仍可取得当前回执或冲突结果，包括仍在排队或已取消的命令。重投不追加事件，仍需配置相容、可写的运行时。只读运行时可回放，但 `Queue` 会返回 `ErrSessionReadOnly`。更改 Profile 可能得到 `ErrBinding`。授权期间写者退出或回合更替时，运行时重新鉴权并从当前日志查询回执，此时迟到的新 ID 返回 `ErrBusy`。 |
 | 模型请求 | 冻结逻辑消息和工具声明，记录实际请求正文及摘要。同批预留预算、开始尝试。原生 HTTP 先解析并校验配置的凭据，再提交 `request/dispatched`。发送许可持久化后才可传输一次。凭据值不进入正文和日志。 |
 | 模型响应 | 收到响应头先记账，首次内容增量独立记录。逐帧检查时持久化后交付，整条审核时通过后同批提交。结束原因与工具参数不完整时不派发工具。 |
 | 工具 | 记录调用、预检权限和原始 schema。仅显式指定 `ReadOnly` 和 `ParallelSafe` 且非独占的工具可并行。每次派发有独立引用，先记账再执行。按模型声明顺序提交配对结果。 |

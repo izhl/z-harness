@@ -413,3 +413,58 @@ func TestExplicitWindowRejection(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamJSONRejection(t *testing.T) {
+	const signal = `{"error":{"code":"context_length_exceeded"}}`
+	const media = "application/json; charset=utf-8"
+	oversized := signal + strings.Repeat(" ", 64<<10)
+	for _, tc := range []struct {
+		media, body string
+		want        error
+	}{
+		{media, signal, ErrContextLength},
+		{"Application/JSON", signal, ErrContextLength},
+		{"application/json; broken", signal, ports.ErrModelTransport},
+		{"text/event-stream", signal, ports.ErrModelTransport},
+		{media, answer, ports.ErrModelProtocol},
+		{media, signal + signal, ports.ErrModelProtocol},
+		{media, signal[:len(signal)-1], ports.ErrModelProtocol},
+		{media, signal[:len(signal)-1] + `,"choices":[]}`, ports.ErrModelProtocol},
+		{media, signal[:len(signal)-1] + `,"usage":{}}`, ports.ErrModelProtocol},
+		{media, strings.Replace(signal, `"code"`, `"CODE":null,"code"`, 1), ports.ErrModelProtocol},
+		{media, strings.Replace(signal, `"code"`, `"message"`, 1), ports.ErrModelProtocol},
+		{media, strings.Replace(signal, `"code"`, `"extra":1,"code"`, 1), ports.ErrModelProtocol},
+		{media, oversized, ports.ErrModelTooLarge},
+	} {
+		c := newClient(t, ports.HTTPOptions{Stream: true}, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", tc.media)
+			io.WriteString(w, tc.body)
+		})
+		c.DetectOverflow = true
+		got, err := c.SendDeltas(t.Context(), json.RawMessage("{}"), started, func(string) error { t.Fatal("unexpected delta"); return nil })
+		if !errors.Is(err, tc.want) || errors.Is(err, ErrContextLength) != (tc.want == ErrContextLength) ||
+			errors.Is(err, ports.ErrModelTransport) != (tc.want == ports.ErrModelTransport) || !reflect.DeepEqual(got, ports.ModelResponse{}) {
+			t.Errorf("stream rejection got %T, want %v", err, tc.want)
+		}
+	}
+	for _, body := range []string{signal, oversized} {
+		wire := gzipBytes(t, body, gzip.DefaultCompression)
+		for _, limit := range []int{len(wire) - 1, len(wire)} {
+			c := newClient(t, ports.HTTPOptions{Stream: true, MaxResponseBytes: int64(limit)}, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", media)
+				w.Header().Set("Content-Encoding", "gzip")
+				w.(http.Flusher).Flush()
+				w.Write(wire)
+			})
+			c.DetectOverflow = true
+			_, err := c.Send(t.Context(), json.RawMessage("{}"), started)
+			want := ports.ErrModelTooLarge
+			if body == signal && limit == len(wire) {
+				want = ErrContextLength
+			}
+			if !errors.Is(err, want) || errors.Is(err, ErrContextLength) != (want == ErrContextLength) {
+				t.Fatal("gzip boundary", limit, err)
+			}
+		}
+	}
+}

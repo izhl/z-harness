@@ -11,10 +11,27 @@ import (
 	"github.com/izhl/z-harness/internal/sessionlog/jsonl"
 )
 
-func (r *runtime) queuePaused(ctx context.Context, sid ports.SessionID, id ports.CommandID, entry ports.InboxEntry) (receipt ports.CommandReceipt, err error) {
+func (r *runtime) queuePaused(ctx context.Context, sid ports.SessionID, reference string, id ports.CommandID, entry ports.InboxEntry) (receipt ports.CommandReceipt, err error) {
 	lock := r.controlLock(sid)
 	lock.Lock()
 	defer lock.Unlock()
+	// The original checked handle belongs to one approval only. Resolve
+	// retries before taking a new lease, even across an approval handoff.
+	if r.cfg.Task.ID != "" {
+		s, err := r.read(ctx, r.cfg.TenantID, sid)
+		if err != nil {
+			return receipt, err
+		}
+		if old, ok, err := duplicate(s, id, inputDigest(entry)); ok || err != nil {
+			return old, err
+		}
+		if s.Pending == nil || s.Pending.Reference != reference {
+			return receipt, ports.ErrClosed
+		}
+		if !r.now().Before(s.Pending.Deadline) {
+			return receipt, ports.ErrBusy
+		}
+	}
 	h, err := r.open(ctx, r.cfg.TenantID, sid, false, true)
 	if err != nil {
 		return receipt, err
@@ -22,10 +39,10 @@ func (r *runtime) queuePaused(ctx context.Context, sid ports.SessionID, id ports
 	defer func() { err = errors.Join(err, h.Dispose(context.Background())) }()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.s.Pending == nil {
+	if h.s.Pending == nil || h.s.TaskConfig != nil && h.s.Pending.Reference != reference {
 		return receipt, ports.ErrClosed
 	}
-	return h.injectLocked(ctx, id, entry)
+	return h.injectLocked(ctx, id, entry, false)
 }
 
 func (h *handle) begin(ctx context.Context, id ports.CommandID, batch ...ports.SessionEvent) error {
@@ -44,7 +61,14 @@ func (h *handle) begin(ctx context.Context, id ports.CommandID, batch ...ports.S
 func (h *handle) activity(ctx context.Context) (context.Context, context.CancelFunc) {
 	h.elapsedBase = h.s.ActiveNS
 	h.activeAt = time.Now()
-	return context.WithTimeout(context.WithoutCancel(ctx), h.taskRemaining())
+	ctx = context.WithoutCancel(ctx)
+	left := h.r.cfg.MaxTurnDuration - time.Duration(h.elapsedBase)
+	if t := h.s.Task; t != nil {
+		if remaining := t.Deadline.Sub(h.r.now()); remaining <= left {
+			return context.WithTimeoutCause(ctx, remaining, errTaskDeadline)
+		}
+	}
+	return context.WithTimeout(ctx, left)
 }
 func (h *handle) elapsed() int64 {
 	if h.activeAt.IsZero() {
@@ -69,6 +93,10 @@ func (h *handle) followUp() ports.CommandID {
 		for _, q := range h.s.Inbox {
 			if q.Entry.Mode == ports.FollowUp {
 				return q.ID
+			}
+			if h.s.TaskConfig != nil {
+				// A legacy steering head needs an explicit disposition.
+				break
 			}
 		}
 	}

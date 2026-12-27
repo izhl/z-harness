@@ -48,6 +48,9 @@ func (h *handle) planCalls(ctx context.Context) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
+	if h.taskExpired() {
+		return false, errTaskDeadline
+	}
 	// 每项单独决议。首条请求仅保存一份全组调用，后续请求共用引用和期限。
 	ref, deadline := rand.Text(), h.r.now().Add(h.r.cfg.ApprovalTTL)
 	if s := h.s.Task; s != nil && s.Deadline.Before(deadline) {
@@ -190,6 +193,9 @@ func (h *handle) recordDispatch(ctx context.Context, dispatch ports.SessionEvent
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
+	if h.taskExpired() {
+		return false, errTaskDeadline
+	}
 	if !allowed() {
 		return false, nil
 	}
@@ -230,9 +236,9 @@ func (h *handle) call(ctx context.Context, c ports.ToolCall, approvalDeadline ti
 				return err
 			}
 			if !allowed() {
-				return ports.ErrDenied
+				return context.DeadlineExceeded
 			}
-			return ctx.Err()
+			return nil
 		}
 		m.Content, err = h.invokeTool(ctx, c, spec, approved, key, guard)
 		if selectResult := h.r.cfg.RepeatReminder; err == nil && spec.Class == ports.ReadOnly && selectResult != nil {
@@ -267,27 +273,43 @@ func (h *handle) call(ctx context.Context, c ports.ToolCall, approvalDeadline ti
 func (h *handle) invokeTool(ctx context.Context, c ports.ToolCall, spec ports.ToolSpec, approved bool, key string, guard func(context.Context) error) (string, error) {
 	s := h.s
 	hooks := &h.r.hooks
-	if !hooks.enabled() {
-		return h.r.registry.ExecuteWithKey(ctx, s.TenantID, s.SessionID, c, approved, key, guard, nil)
+	var invocation tools.Invocation
+	var point ports.HookEvent
+	if hooks.enabled() {
+		h.mu.Lock()
+		point = s.DispatchHook(c.ID)
+		h.mu.Unlock()
+		point.Tool = spec.Definition.Name
+		if err := hooks.before(ctx, point); err != nil {
+			point.Stage, point.Code = ports.HookToolBlocked, blockedCode(err, "hook_denied")
+			hooks.emit(point)
+			return "", ports.ErrDenied
+		}
+		invocation.OnReturn = func() {
+			point.Stage = ports.HookToolReturn
+			hooks.emit(point)
+		}
 	}
-	h.mu.Lock()
-	point := s.DispatchHook(c.ID)
-	h.mu.Unlock()
-	point.Tool = spec.Definition.Name
-	if err := hooks.before(ctx, point); err != nil {
-		point.Stage, point.Code = ports.HookToolBlocked, "hook_denied"
-		hooks.emit(point)
-		return "", ports.ErrDenied
+	// The registry maps all guard failures to denial. Keep the precise
+	// reason for the live observation without sampling the clock again.
+	var guardErr error
+	atEntry := func(ctx context.Context) error {
+		guardErr = guard(ctx)
+		if guardErr == nil && h.taskExpired() {
+			guardErr = errTaskDeadline
+		}
+		return guardErr
 	}
-	invocation := tools.Invocation{OnReturn: func() {
-		point.Stage = ports.HookToolReturn
+	result, err := h.r.registry.ExecuteWithKey(ctx, s.TenantID, s.SessionID, c, approved, key, atEntry, &invocation)
+	// Entry is a live observation. The registry error determines the
+	// durable outcome, including uncertainty after a write intent.
+	if !invocation.Entered && hooks.queue != nil {
+		cause := err
+		if guardErr != nil {
+			cause = guardErr
+		}
+		point.Stage, point.Code = ports.HookToolBlocked, blockedCode(cause, "denied")
 		hooks.emit(point)
-	}}
-	result, err := h.r.registry.ExecuteWithKey(ctx, s.TenantID, s.SessionID, c, approved, key, guard, &invocation)
-	if !invocation.Entered {
-		point.Stage, point.Code = ports.HookToolBlocked, "denied"
-		hooks.emit(point)
-		return "", ports.ErrDenied
 	}
 	return result, err
 }

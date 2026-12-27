@@ -93,30 +93,57 @@ func (r *runtime) Queue(ctx context.Context, t ports.TenantID, id ports.SessionI
 	lock.Lock()
 	defer lock.Unlock()
 	h := r.owner(id)
-	if h == nil {
-		s, e := r.read(ctx, t, id)
-		if e != nil {
-			return receipt, e
-		}
-		if s.Pending == nil {
-			return receipt, ports.ErrBusy
-		}
-		h, err = r.open(ctx, t, id, false, true)
-		if err != nil {
+	if h != nil {
+		h.mu.Lock()
+		turn := h.s.Turn
+		h.mu.Unlock()
+		if err = h.checkForkRead(ctx); err != nil {
 			return receipt, err
 		}
-		defer func() { err = errors.Join(err, h.Dispose(context.Background())) }()
+		h.mu.Lock()
+		if h.available() && h.s.Turn == turn {
+			defer h.guardReceipt(ctx, &receipt, &err)
+			defer h.mu.Unlock()
+			return h.injectLocked(ctx, cmd, entry, true)
+		}
+		h.mu.Unlock()
 	}
+
+	// Authorization may outlive the writer or the turn. Read the current
+	// authorized history without taking a new lease for a retry.
+	s, err := r.read(ctx, t, id)
+	if err != nil {
+		return receipt, err
+	}
+	if err := r.check(t); err != nil {
+		return receipt, err
+	}
+	if r.cfg.Model == nil {
+		return receipt, ports.ErrSessionReadOnly
+	}
+	if !r.compatible(s) {
+		return receipt, ports.ErrBinding
+	}
+	if old, ok, e := duplicate(s, cmd, inputDigest(entry)); ok || e != nil {
+		return old, e
+	}
+	// Only a caller that found a paused session can add new input to it.
+	if h != nil || s.Pending == nil || !r.now().Before(s.Pending.Deadline) {
+		return receipt, ports.ErrBusy
+	}
+	h, err = r.open(ctx, t, id, false, true)
+	if err != nil {
+		return receipt, err
+	}
+	defer func() { err = errors.Join(err, h.Dispose(context.Background())) }()
 	defer h.guardReceipt(ctx, &receipt, &err)
 	if err = h.checkForkRead(ctx); err != nil {
 		return receipt, err
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	// Admission must linearize before the terminal commit. A late steering
-	// command must not silently attach to some future unrelated prompt.
-	if h.closed() || h.s.Turn == "" || h.s.Canceled || h.s.Pending != nil && !r.now().Before(h.s.Pending.Deadline) {
+	if h.s.Pending == nil || h.s.Pending.Reference != s.Pending.Reference {
 		return receipt, ports.ErrBusy
 	}
-	return h.injectLocked(ctx, cmd, entry)
+	return h.injectLocked(ctx, cmd, entry, true)
 }

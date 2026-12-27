@@ -44,4 +44,6 @@ jobs:
           done
           python3 scripts/check-tests.py
           python3 scripts/check-tests.py --race
-          python3 scripts/check-standalone.py --commit HEAD
+          python3 scripts/check-standalone.py --commit HEAD \
+            --baseline 2db39cdac5bf2c2a479be9cc5db65d09b451b900 \
+            --baseline a544f3dedfe1b7539776ae5e749c832977ea6496

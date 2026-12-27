@@ -29,15 +29,26 @@ func (h *handle) run(ctx context.Context, approvalDeadline time.Time) (err error
 			return
 		}
 		status := ports.Failed
-		if h.s.Canceled || errors.Is(ctx.Err(), context.Canceled) {
-			status, err = ports.Canceled, context.Canceled
-		} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			err = ports.ErrLimit
-			if h.s.Task != nil && h.s.Attempt == "" && h.declined == nil {
-				err = errors.Join(err, taskFailure("deadline"))
+		// Resolve the timer before applying a later cancel to the turn.
+		// A completed preflight already has its own refusal evidence.
+		if h.declined == nil && !errors.Is(err, taskFailure("request_timeout")) {
+			switch {
+			case errors.Is(context.Cause(ctx), errTaskDeadline):
+				err = errTaskDeadline
+			case errors.Is(ctx.Err(), context.DeadlineExceeded):
+				err = ports.ErrLimit
 			}
 		}
 		h.failure = classify(err)
+		if h.s.Canceled || errors.Is(ctx.Err(), context.Canceled) {
+			status = ports.Canceled
+			if h.s.Canceled && h.s.Attempt != "" && h.s.Task != nil && (h.failure == "request_timeout" || h.failure == "deadline") {
+				basis = h.failure
+			} else {
+				err = context.Canceled
+			}
+			h.failure = "canceled"
+		}
 		h.noteRetryStop(basis)
 		// 接管 B8 时在真正发起下一次预留前只重测一次。拒绝闭合原轮，
 		// 返回可用句柄。后续已派发的新尝试仍按正常错误路径处理。
@@ -64,7 +75,7 @@ func (h *handle) run(ctx context.Context, approvalDeadline time.Time) (err error
 		if !h.s.Retry {
 			if h.s.Task != nil && h.s.Task.Steps > 0 {
 				if h.taskExpired() {
-					return taskFailure("deadline")
+					return errTaskDeadline
 				}
 				if a := h.assess(ctx); a.Blocked != "" {
 					return taskFailure(a.Blocked)
@@ -97,6 +108,9 @@ func (h *handle) run(ctx context.Context, approvalDeadline time.Time) (err error
 		}
 		if h.budget().Exceeded(0, 0) != "" {
 			return ports.ErrLimit
+		}
+		if h.taskExpired() {
+			return errTaskDeadline
 		}
 		paused, err := h.planCalls(ctx)
 		if err != nil || paused {

@@ -111,7 +111,11 @@ func (h *handle) expireLocked(ctx context.Context, late ...ports.SessionEvent) e
 	if a == nil || a.Resolved() || h.r.now().Before(a.Deadline) {
 		return ports.ErrApprovalRequired
 	}
-	return h.closePaused(ctx, ports.Failed, "approval_timeout", "clock", late...)
+	reason := "approval_timeout"
+	if task := h.s.Task; task != nil && a.Deadline.Equal(task.Deadline) {
+		reason = "deadline"
+	}
+	return h.closePaused(ctx, ports.Failed, reason, "clock", late...)
 }
 
 // cancelPaused 只接受明确指向当前轮次的取消。保持原 handle 关闭，使用短租约裁决。

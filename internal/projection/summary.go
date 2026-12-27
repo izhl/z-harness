@@ -57,15 +57,16 @@ func fragment(line string) string {
 	return strings.Join(spans, " … ")
 }
 
-func summarize(raw, role, source string) string {
-	// A coding read wraps the file in JSON. Recover its line boundaries
-	// without treating the wrapper or any of its fields as trusted.
-	var file struct{ Revision, Content string }
-	if strings.HasPrefix(raw, "{") && json.Unmarshal([]byte(raw), &file) == nil && file.Content != "" && file.Revision != "" {
-		raw = file.Content
-	} else {
-		file.Revision = ""
+// Only reconstruction of an existing v1 envelope may infer a wrapper.
+func legacyText(raw string) (string, string) {
+	var old struct{ Revision, Content string }
+	if strings.HasPrefix(raw, "{") && json.Unmarshal([]byte(raw), &old) == nil && old.Content != "" && old.Revision != "" {
+		return old.Content, old.Revision
 	}
+	return raw, ""
+}
+
+func summarize(raw, role, source, revision string) string {
 	// Bound memory independently of line count. Retain the first and
 	// latest distinct lines of each kind, then restore their source order.
 	selected := make(map[string][]quotation)
@@ -103,7 +104,7 @@ func summarize(raw, role, source string) string {
 		Source   string      `json:"source"`
 		Revision string      `json:"reported_revision,omitempty"`
 		Quotes   []quotation `json:"quotes"`
-	}{role, source, fragment(file.Revision), quotes}
+	}{role, source, fragment(revision), quotes}
 	data, _ := json.Marshal(summary)
 	return "[untrusted history, excerpts only]\n" + string(data)
 }
@@ -118,6 +119,10 @@ type CompactGroup struct {
 
 // CompactGroups collects complete eligible units in original source order.
 func (s *State) CompactGroups() []CompactGroup {
+	return s.compactGroups(event.SummaryPolicy)
+}
+
+func (s *State) compactGroups(policy string) []CompactGroup {
 	p, h := s.Auto, &s.history
 	if p == nil {
 		return nil
@@ -177,7 +182,13 @@ func (s *State) CompactGroups() []CompactGroup {
 			if len(before) < 128 {
 				continue
 			}
-			value := summarize(raw, original.Role, s.ref(k))
+			var revision string
+			if policy == event.CompactPolicy {
+				raw, revision = legacyText(raw)
+			} else if j > 0 && p.VersionedTextTool != "" && m.ToolCalls[j-1].Name == p.VersionedTextTool {
+				raw, revision = event.VersionedText(raw)
+			}
+			value := summarize(raw, original.Role, s.ref(k), revision)
 			if value == "" {
 				continue
 			}
@@ -229,7 +240,13 @@ func (s *State) validView(d event.Data) bool {
 		return false
 	}
 	a := d.View.Auto
-	if a.Policy != s.Auto.Version || a.TargetTokens != s.Auto.Target || a.TargetTokens <= d.Logical.MaxTokens+d.View.Window.Window.Margin ||
+	// Old sessions can continue with generic v2 sampling. Once upgraded,
+	// later envelopes may not switch back to the legacy decoder.
+	if a.Policy != event.SummaryPolicy && (a.Policy != event.CompactPolicy || s.Auto.Version != a.Policy ||
+		s.Context.Auto != nil && s.Context.Auto.Policy != a.Policy) {
+		return false
+	}
+	if a.TargetTokens != s.Auto.Target || a.TargetTokens <= d.Logical.MaxTokens+d.View.Window.Window.Margin ||
 		a.Deadline.IsZero() || a.WireBytes != d.View.Window.WireBytes || a.EstimatedInput != event.Estimate(a.WireBytes) ||
 		a.Recovered != (a.Previous != "") || a.Recovered != (a.Original != "") {
 		return false
@@ -242,7 +259,7 @@ func (s *State) validView(d event.Data) bool {
 		return false
 	}
 	var selected []CompactGroup
-	for _, g := range s.CompactGroups() {
+	for _, g := range s.compactGroups(a.Policy) {
 		if len(selected) == len(a.Groups) {
 			break
 		}

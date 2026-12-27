@@ -107,8 +107,8 @@ func (h *handle) route() (ports.ModelAdapter, string) {
 
 func (h *handle) startAttempt(ctx context.Context) error {
 	s, cfg := h.s, h.r.cfg
-	if h.windowExpired() {
-		return ports.ErrLimit
+	if err := h.checkDeadline(); err != nil {
+		return err
 	}
 	h.usage = ports.Usage{}
 	model, route := h.route()
@@ -152,28 +152,24 @@ func (h *handle) startAttempt(ctx context.Context) error {
 	return nil
 }
 
-func (h *handle) dispatch(ctx context.Context) error {
+func (h *handle) checkModelPermit(ctx context.Context) error {
 	if err := h.checkForkRead(ctx); err != nil {
 		return err
 	}
-	if h.windowExpired() {
-		return ports.ErrLimit
+	// 提交和读钟都可能阻塞。读钟后再查上下文，保留已确定的取消或超时。
+	// 原生客户端和回合驱动分别根据各自的取消原因区分两个定时器。
+	err := h.checkDeadline()
+	if stopped := ctx.Err(); stopped != nil && (err == nil || errors.Is(err, errTaskDeadline)) {
+		return stopped
 	}
-	return h.commit(ctx, event.New("request/dispatched", event.Data{Attempt: h.s.Attempt, Digest: h.s.Frozen.Digest}))
+	return err
 }
 
-// 凭据回调可能阻塞。提交前重查来源与取消，提交后仍需核验交付权限。
-func (h *handle) dispatchHTTP(ctx context.Context) error {
-	if err := h.dispatch(ctx); err != nil {
+func (h *handle) dispatch(ctx context.Context) error {
+	if err := h.checkModelPermit(ctx); err != nil {
 		return err
 	}
-	if err := h.checkForkRead(ctx); err != nil {
-		return err
-	}
-	if h.windowExpired() {
-		return ports.ErrLimit
-	}
-	return ctx.Err()
+	return h.commit(ctx, event.New("request/dispatched", event.Data{Attempt: h.s.Attempt, Digest: h.s.Frozen.Digest}))
 }
 
 func (h *handle) settlement(usage ports.Usage, reason string, retry bool) []ports.SessionEvent {
@@ -281,23 +277,31 @@ func (h *handle) send(ctx context.Context) error {
 		validStart = gate == nil
 		return gate
 	}
-	if err := h.checkForkRead(ctx); err != nil {
-		return err
+	if deferDispatch {
+		// 凭据回调本身也需要来源授权。
+		if err := h.checkForkRead(ctx); err != nil {
+			return err
+		}
 	}
 	var point ports.HookEvent
 	var sent bool
 	permit := func(ctx context.Context) error {
 		if deferDispatch {
-			if err := h.dispatchHTTP(ctx); err != nil {
+			if err := h.dispatch(ctx); err != nil {
 				return err
 			}
+		}
+		// 提交派发意图可能耗尽剩余时间。所有路由都在实际入口复查，
+		// 有决策回调时 beforeModel 还会在放行后再核验一次。
+		if err := h.checkModelPermit(ctx); err != nil {
+			return err
 		}
 		if h.r.hooks.enabled() {
 			h.mu.Lock()
 			point = s.DispatchHook("")
 			h.mu.Unlock()
 			if err := h.beforeModel(ctx, point); err != nil {
-				point.Stage, point.Code = ports.HookModelBlocked, "denied"
+				point.Stage, point.Code = ports.HookModelBlocked, blockedCode(err, "denied")
 				h.r.hooks.emit(point)
 				return err
 			}
@@ -307,7 +311,7 @@ func (h *handle) send(ctx context.Context) error {
 	}
 	// Custom adapters may send as soon as they are entered. The native client
 	// can wait until credentials are available and the request is ready.
-	if !nativeClient && h.r.hooks.enabled() {
+	if !nativeClient {
 		if err := permit(ctx); err != nil {
 			return err
 		}
@@ -343,7 +347,7 @@ func (h *handle) send(ctx context.Context) error {
 			if validStart && event.Hash(payload) == s.Frozen.Digest {
 				h.usage = terminalUsage(attempt, receipt, answer, err)
 			}
-		} else if nativeClient && (deferDispatch || h.r.hooks.enabled()) {
+		} else if nativeClient {
 			answer, err = client.SendWithDispatch(ctx, payload, permit, start, delta)
 		} else {
 			answer, err = live.SendDeltas(ctx, payload, start, delta)
@@ -359,8 +363,19 @@ func (h *handle) send(ctx context.Context) error {
 	if nativeClient && started {
 		h.usage = answer.Usage
 	}
+	// The native child records which timer fired first. A late frame
+	// callback can also return a gate error from the enclosing context.
+	if s.Task != nil && errors.Is(err, native.ErrRequestTimeout) {
+		return errors.Join(context.DeadlineExceeded, taskFailure("request_timeout"))
+	}
 	if gate != nil {
 		return gate
+	}
+	if s.Task != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		if h.taskExpired() {
+			return errTaskDeadline
+		}
+		return errors.Join(err, taskFailure("request_timeout"))
 	}
 	if errors.Is(err, ports.ErrModelTooLarge) {
 		return errResponseLimit

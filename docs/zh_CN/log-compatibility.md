@@ -16,11 +16,19 @@ go test -count=1 -race ./api/ports ./internal/sessionlog/jsonl ./examples/replay
 <a id="goal-rounds"></a>
 ## 目标轮次
 
+`ReplayView.AwaitingFirstTask` 由 `task/configured` 或 `goal/configured` 重建，首轮领取前即使 `Task` 为空也能区分受检查会话。普通会话和已领取过首轮的会话省略该字段。使用具名字段构造 Go 结构体，严格解码 JSON 的消费者需接受可选布尔值 `awaiting_first_task`。本次沿用原日志事件。有效旧日志中首轮前已接纳的用户输入或完成后滞留的插话，可[明确丢弃队首](approvals.md)。恢复不会跳过队首。若旧日志已经写入与队首不符的领取记录，仍须保留原件供人工排查，不能通过截断或重试写入修复。
+
+普通受检查任务和目标都在下一用户任务开始时按顺序重建 `PastTasks`，记录上一任务交接时的状态、原因和 `TaskHistory` 的右开边界。没有自然停止判定的失败任务也保留位置，不增加日志事件。`PastGoals` 保留历史目标进度。CLI 的 `completion.scope` 为 `latest_task`，`completion.first_task` 指首任务，`completion.tasks` 依次列出已启动任务。后续任务成功时运行命令可以退出 0，首任务仍可能阻塞。详见[结果范围](../coding.md#task-result-scope)。
+
 新会话在有序的 `--require` 条件上启用 [`--goal`](../coding.md#coding-goals)。普通任务继续使用 `task/configured` 和原有补问规则。目标会话在创建批次使用格式 1 的必需事件 `goal/configured`，记录条件数量、轮次、步数和时长上限。恢复和审批时必须匹配工作区、条件顺序、模型配置、权限及限额。只读回放只需本地状态、原工作区、格式化工具及 `--goal` 和原条件。Go 宿主使用具名字段构造 [`ports.TaskPolicy`](../../examples/embed/task_test.go)，按契约版本更新 ID，并让检查函数返回所有缺项。
 
 自然结束时，原命令回执、`task/checked` 判定和可能的下一条命令在同一批次提交。首轮首次满足第 1 项时，`added` 为 `[1]`。重复恢复该条件不计为新进展。轮号、回执或反馈不一致时拒绝回放。轮间暂停保留待领取的命令，`ReplayView.PendingGoalRound()` 返回可用于 `CancelPaused` 的目标。每次尝试的预留、派发记录、响应开始、估算和结算均来自原账本。游标仍使用事件序号。
 
-[独立构建检查](../standalone.md)会用支持普通任务的旧版验证回放和续写。旧程序遇到目标事件会停止。回退时保留兼容的读写程序，或恢复升级前的完整备份并另开会话。不要删改已提交的事件或配置摘要。
+下一轮放不下两次预留时，新写者会把当次结算后的预算与 `task/checked` 绑定。回放先用结算前的累计量核对当时限额能否容纳本笔预留，再用结算后余额核对两次最近报价，保留本轮首次满足项并要求 `next` 为空。`hard=false` 时，会话和回合上限必须各为 1,048,576 token，费用上限必须为零（未配置费用限制）。显式指定相同的 token 上限仍要求 `hard=true` 和可信计量。以往记录为评估受阻的旧日志保留原有空增量。
+
+[独立构建检查](../standalone.md)会用支持普通任务的旧版验证回放和续写。尚未支持 Goal 的读者遇到 `goal/configured` 就会停止。已支持 Goal 的旧读者（包括 `b93b652`）仍能读取普通目标历史，但遇到绑定预算的判定时可能报告 `needs_manual_repair`。旧读者也可能拒绝在 `retry-stop/v1` 中保留取消前超时原因的记录。先做完整备份，升级读者及处理原因码的消费方，再升级写者。回退时保留兼容的读写程序，或恢复升级前的完整备份。不要删改已提交的事件或配置摘要。
+
+普通 Task 和 Goal 的新请求都区分单请求先超时的 `request_timeout`、任务绝对期限先到的 `deadline` 和审批先到期的 `approval_timeout`。回放保留原有原因，包括曾记录的 `budget_exceeded`。详见[尝试与回合终因](event-contract.md)。
 
 <a id="loop-hooks"></a>
 ## 循环生命周期回调
@@ -32,9 +40,17 @@ go test -count=1 -race ./api/ports ./internal/sessionlog/jsonl ./examples/replay
 <a id="local-summaries"></a>
 ## 本地摘要
 
-沿用格式 1 和已有事件名。`Context.AutoCompactTokens` 为零时省略新字段，保持现有配置摘要。老会话继续关闭，新会话启用后绑定目标值及策略版本，审批和恢复须沿用。`ports.ContextOptions` 和 `ports.ContextView` 新增字段，Go 调用方应使用具名字段构造。模型、运行时和句柄接口不变。
+沿用格式 1 和已有事件名。升级前备份完整会话存储及配套密钥，先升级读者，再升级写者。
 
-启用后使用兼容版本读取，离线核对[恢复批次](event-contract.md#window-recovery)，受控会话仍需授权回调。[断点测试](../../internal/agent/compact_test.go)覆盖派发前后接管及来源下标、期限、尝试和正文不符。回退时保留兼容程序读取这些日志，在旧版本新建独立会话，或恢复升级前完整备份。不要删改已有事件字段。
+- **未启用自动摘要**　原先关闭的会话继续将 `Context.AutoCompactTokens` 设为零。新字段仍省略，配置摘要保持不变。
+- **只读回放**　已有的 `local-summary/v1` 请求按当时的 JSON 解包规则重建，回放不修改会话。
+- **续写 v1 会话**　沿用原设置。即使没有选中任何摘要组，下一条请求也会记录 `local-summary/v2`。新请求采用通用采样，不追认指定工具，编程 CLI 也遵循此规则。此后无法退回 v1 采样。
+
+新会话启用自动摘要后绑定目标值、v2 策略和可选的 `Context.VersionedTextTool`。需要结构化摘录或更换指定工具时请新建会话。审批和恢复须沿用原设置。`ports.ContextOptions` 和 `ports.ContextView` 新增字段，Go 调用方应使用具名字段构造。模型、运行时和句柄接口不变。
+
+在 v1 会话中写入首条 v2 请求后，[PR 22 合并版 CLI](standalone.md) 执行 `replay` 和 `code --action resume` 都会退出 1，提示 `needs_manual_repair` 和 `invalid session log`。这也可能是读者版本不兼容。先核对写入版本，再用兼容程序只读回放副本，避免误判为日志损坏。其他旧读者也可能拒绝新策略。
+
+兼容读者可离线核对[恢复批次](event-contract.md#window-recovery)，受控会话仍需授权回调。[断点测试](../../internal/agent/compact_test.go)覆盖派发前后接管及来源下标、期限、尝试和正文不符。回退时先停写并保留新日志和配套密钥。为这些会话保留兼容程序，旧版另开独立会话，或在隔离目录恢复升级前完整且一致的备份。不要为降级而删改事件。
 
 ## 重复工具调用提醒
 

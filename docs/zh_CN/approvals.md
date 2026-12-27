@@ -45,6 +45,23 @@ receipt, err := runtime.SubmitControl(ctx, ports.ControlCommand{
 
 只取消目标轮次中仍有未决项的审批组。取消胜出时返回 `cancel_requested`，原命令和排队输入均为 `Canceled`，保留已决项，整组不再派发。需要保留队列时，仍须使用原句柄的 `Cancel` 和 `KeepInbox`。已经到期时按原期限闭合，触发超时的取消返回 `no_effect`。目标已结束或已换轮时新取消会被拒绝。重投使用原取消 ID 和同一主体。
 
+## 逐项丢弃未领取的用户输入
+
+受检查任务和 Goal 的首条提示使用普通 `AgentHandle.Inject`。新插话只属于尚未结束的轮次。新的后续输入可在轮内排队，也可在自然完成、写者空闲且队列为空时通过 `Inject` 开启独立任务。`LiveRuntime.Queue` 仅在有可接收轮次时接纳新输入。空闲时不符合条件的新输入返回 `ErrBusy`，不追加事件。通过授权的同 ID、同输入重投取得当前回执，异文冲突。旧审批句柄不能给另一次暂停添加输入。普通会话保留原行为。
+
+有效旧日志中，`ready` 时滞留的用户队首或 `completed` 后滞留的插话也可按下文逐项丢弃。自然完成后可正常领取的后续输入仍按原路径推进。
+
+启用任务检查或 Goal 后，失败、保留队列的取消或中断可能留下用户输入。先私下回放并核对队首，释放仍持有的写句柄。使用支持原子提交的存储，并在 `AuthorizeControl` 中单独授权 `DiscardQueued`。只有 `view.DiscardableInput()` 返回非空且用户确认丢弃时才提交。
+
+```go
+receipt, err := runtime.SubmitControl(ctx, ports.ControlCommand{
+    TenantID: view.TenantID, SessionID: view.SessionID, ID: discardID,
+    Kind: ports.DiscardQueued, Reference: string(view.DiscardableInput()),
+})
+```
+
+本次只处理队首的一条插话或后续输入。控制回执为 `cancel_requested`，原输入在同一批次中得到 `executed` / `canceled` 回执。重试使用同一主体、控制 ID 和原目标 ID。新控制指向过期目标时会被拒绝。审批、待核验写入、待核账和自动续轮不能用此命令跳过。每次丢弃后重新回放，再决定是否处理下一项。队列清空后可通过 `Resume` 和新 ID 的 `Inject` 开始独立任务，沿用会话账本。参见 [CLI 操作示例](../live.md#discard-a-queued-input-after-a-failed-task)。
+
 ## 期限与重启
 
 本地运行时使用 `ApprovalTTL` 计算一次绝对期限。`Clock` 可注入受信时钟和单次计时器。回调只能唤醒检查，取得写权后再读取时刻，恰好到期时按超时处理。重启后宿主应对已知会话调用 `Resume`，以恢复原期限的定时器。单纯 `Replay` 不启动调度。仍有未决项时 `Resume` 返回 `ErrApprovalRequired`。

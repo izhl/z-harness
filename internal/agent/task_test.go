@@ -8,10 +8,61 @@ import (
 	"testing"
 	"time"
 
+	"github.com/izhl/z-harness/api"
 	"github.com/izhl/z-harness/api/ports"
 	"github.com/izhl/z-harness/internal/agent"
 	"github.com/izhl/z-harness/internal/event"
 )
+
+func TestInterruptedTaskInbox(t *testing.T) {
+	var h api.AgentHandle
+	m := &streamModel{send: func(ctx context.Context, _ int, _ func(string) error) (ports.ModelResponse, error) {
+		if _, err := h.Inject(ctx, "later", ports.InboxEntry{Mode: ports.FollowUp, Text: "later"}); err != nil {
+			t.Error(err)
+		}
+		return ports.ModelResponse{}, ports.ErrModelProtocol
+	}}
+	cfg, store := setup(t, m)
+	cfg.Task = ports.TaskPolicy{ID: "check", Check: func(context.Context, []ports.Message) ports.TaskAssessment {
+		return ports.TaskAssessment{}
+	}}
+	cfg.AuthorizeControl = func(context.Context, ports.ControlCommand) error { return nil }
+	_, h = open(t, cfg)
+	if _, err := h.Inject(t.Context(), "first", ports.InboxEntry{Text: "first"}); !errors.Is(err, ports.ErrModelProtocol) {
+		t.Fatal(err)
+	}
+	// Lose the writer immediately after the second acceptance, before
+	// the first request has any durable terminal outcome.
+	cfg.Log = cutOccurrence(t, groups(t, store), "command/accepted", 2, nil)
+	rt, err := agent.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close(context.Background())
+	c := ports.ControlCommand{TenantID: "t", SessionID: "s", ID: "drop", Kind: ports.DiscardQueued, Reference: "later"}
+	if _, err := rt.SubmitControl(t.Context(), c); !errors.Is(err, ports.ErrInvalidCommand) {
+		t.Fatal("discarded before recovery", err)
+	}
+	h, err = rt.Resume(t.Context(), "t", "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = h.Dispose(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	before := view(t, rt)
+	if before.Status != ports.Interrupted || before.DiscardableInput() != "later" || before.EstimatedAttempts != 1 {
+		t.Fatal("lost input or unknown request charge")
+	}
+	if _, err := rt.SubmitControl(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	v := view(t, rt)
+	if len(v.Inbox) != 0 || v.Receipts["later"].Status != ports.Canceled || v.ChargedTokens != before.ChargedTokens ||
+		v.Receipts["first"] != before.Receipts["first"] || m.attempts != 1 {
+		t.Fatal("repeated or changed interrupted work")
+	}
+}
 
 func TestTaskBreakpoints(t *testing.T) {
 	m := &streamModel{send: func(context.Context, int, func(string) error) (ports.ModelResponse, error) { return done, nil }}

@@ -20,7 +20,7 @@ def check(ok, reason):
 
 
 @contextmanager
-def local_model(block, *, metering=False, invalid_calls=False):
+def local_model(block, *, metering=False, invalid_calls=False, first_answer=None, stream=True):
     received = threading.Event()
     release = threading.Event()
     requests = []
@@ -59,11 +59,23 @@ def local_model(block, *, metering=False, invalid_calls=False):
                 # 卡在请求已派发、尚无响应头的边界。只由父进程发信号，不按时间猜测。
                 release.wait(TIMEOUT)
                 return
+            if not stream:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "choices": [{"message": {"role": "assistant", "content": ANSWER}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 4, "completion_tokens": 2},
+                }).encode())
+                return
             chunks = [
                 {"choices": [{"delta": {"content": "local "}}]},
                 {"choices": [{"delta": {"content": "answer"}, "finish_reason": "stop"}]},
                 {"choices": [], "usage": {"prompt_tokens": 4, "completion_tokens": 2}},
             ]
+            if first_answer is not None and len(requests) == 1:
+                chunks[0]["choices"][0]["delta"]["content"] = first_answer
+                chunks[1]["choices"][0]["delta"]["content"] = ""
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()

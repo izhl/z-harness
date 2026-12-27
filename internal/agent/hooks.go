@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -54,12 +56,7 @@ func (h *handle) beforeModel(ctx context.Context, point ports.HookEvent) error {
 		return err
 	}
 	if len(h.r.hooks.decisions) > 0 {
-		if err := h.checkForkRead(ctx); err != nil {
-			return err
-		}
-		if h.windowExpired() {
-			return ports.ErrLimit
-		}
+		return h.checkModelPermit(ctx)
 	}
 	return ctx.Err()
 }
@@ -119,21 +116,47 @@ func (l *loopHooks) close() {
 	}
 }
 
+var errHookTimeout = fmt.Errorf("hook timeout: %w", ports.ErrDenied)
+
+func blockedCode(err error, denial string) string {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, errTaskDeadline), errors.Is(err, errHookTimeout):
+		return "deadline_exceeded"
+	case errors.Is(err, ports.ErrDenied):
+		return denial
+	}
+	return "not_started"
+}
+
+// Keep caller values private while sharing the earlier parent timer.
+type hookParent struct{ context.Context }
+
+func (hookParent) Value(any) any { return nil }
+
 // before leaves policy, lease, approval and cancellation checks in the
 // execution path. Only the goroutine running the chain can release its slot.
 func (l *loopHooks) before(parent context.Context, e ports.HookEvent) error {
 	l.emit(e)
 	if len(l.decisions) == 0 {
-		return parent.Err()
+		// Callers check their own context. Observation cannot veto dispatch.
+		return nil
 	}
-	if parent.Err() != nil || !l.busy.CompareAndSwap(false, true) {
+	if err := parent.Err(); err != nil {
+		return err
+	}
+	if !l.busy.CompareAndSwap(false, true) {
 		return ports.ErrDenied
 	}
 	deadline := time.Now().Add(hookTimeout)
-	if d, ok := parent.Deadline(); ok && d.Before(deadline) {
-		deadline = d
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if d, ok := parent.Deadline(); ok && !d.After(deadline) {
+		ctx, cancel = context.WithCancel(hookParent{parent})
+	} else {
+		ctx, cancel = context.WithDeadline(hookParent{parent}, deadline)
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	result := make(chan bool, 1)
 	go func() {
@@ -159,9 +182,15 @@ func (l *loopHooks) before(parent context.Context, e ports.HookEvent) error {
 		return parent.Err()
 	case <-ctx.Done():
 	case ok := <-result:
-		if ok && ctx.Err() == nil && time.Now().Before(deadline) {
-			return parent.Err()
+		if ctx.Err() == nil && time.Now().Before(deadline) {
+			if err := parent.Err(); err != nil || ok {
+				return err
+			}
+			return ports.ErrDenied
 		}
 	}
-	return ports.ErrDenied
+	if err := parent.Err(); err != nil {
+		return err
+	}
+	return errHookTimeout
 }

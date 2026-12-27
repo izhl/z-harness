@@ -131,6 +131,27 @@ func TestDeniedNeverExecutes(t *testing.T) {
 	}
 }
 
+func TestCancelAtToolEntry(t *testing.T) {
+	spec := example("read")
+	spec.Execute = func(context.Context, json.RawMessage) (string, error) {
+		t.Fatal("entered after cancellation")
+		return "", nil
+	}
+	r := mustRegister(t, allow, spec)
+	for _, invocation := range []*Invocation{nil, {}} {
+		ctx, cancel := context.WithCancel(t.Context())
+		guard := func(context.Context) error {
+			cancel()
+			return nil
+		}
+		_, err := r.ExecuteWithKey(ctx, "t", "s", call("read"), false, "", guard, invocation)
+		cancel()
+		if !errors.Is(err, context.Canceled) || invocation != nil && invocation.Entered {
+			t.Fatal("lost pre-entry cancellation", err)
+		}
+	}
+}
+
 func TestRevalidateAndFilterSnapshots(t *testing.T) {
 	permit := true
 	c := call("read")

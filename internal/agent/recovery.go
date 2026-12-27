@@ -94,7 +94,7 @@ func (h *handle) noteRetryStop(basis string) {
 	attempt := s.Attempt
 	if s.Retry {
 		attempt, basis = s.Frozen.Attempt, s.RetryReason
-	} else if !s.RetryCause(basis, false) {
+	} else if !s.RetryCause(basis, false) && !s.CanceledAttemptTimer(basis) {
 		return
 	}
 	stop := event.RetryStop(s.Turn, attempt, basis, h.failure)

@@ -201,6 +201,11 @@ func TestAuditCommandRecovery(t *testing.T) {
 	if _, err := h.Inject(ctx, "child", ports.InboxEntry{Text: "other"}); !errors.Is(err, ports.ErrCommandConflict) {
 		t.Fatal(err)
 	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("conflict checks must leave the legacy command index absent", err)
+	}
+	// 首次真正占用时补齐历史索引，再验证损坏处理。
+	input(t, h, "rebuild")
 	crashCheck(t, rt.Close(ctx))
 	data, err := os.ReadFile(path)
 	crashCheck(t, err)
@@ -222,5 +227,8 @@ func TestAuditCommandRecovery(t *testing.T) {
 	rt = runtimeFor(t, cfg)
 	h, err = rt.Resume(ctx, session.TenantID, session.SessionID)
 	crashCheck(t, err)
+	if _, err := h.Inject(ctx, "child", ports.InboxEntry{Text: "other"}); !errors.Is(err, ports.ErrCommandConflict) {
+		t.Fatal("rebuilt index lost the fork command", err)
+	}
 	input(t, h, "healthy")
 }

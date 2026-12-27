@@ -35,7 +35,7 @@ func (h *handle) localView(ctx context.Context, logical *ports.ModelRequest, wir
 		return wire, before, nil, original
 	}
 	auto := &event.AutoView{CompactEvidence: ports.CompactEvidence{
-		Policy: p.Version, TargetTokens: p.Target, BeforeBytes: -1,
+		Policy: event.SummaryPolicy, TargetTokens: p.Target, BeforeBytes: -1,
 	}, Deadline: h.r.now().Add(h.r.cfg.MaxTurnDuration - time.Duration(h.elapsed()))}
 	budget, price := h.budget(), h.r.cfg.Price
 	// Retain earlier choices across steps, including a server rejection
@@ -135,8 +135,14 @@ func (h *handle) localView(ctx context.Context, logical *ports.ModelRequest, wir
 	return best, measure, auto, result
 }
 
-func (h *handle) windowExpired() bool {
-	return h.taskExpired() || h.s.RecoveringWindow() && (!h.r.now().Before(h.s.AutoView().Deadline) || h.elapsed() >= int64(h.r.cfg.MaxTurnDuration))
+func (h *handle) checkDeadline() error {
+	if h.taskExpired() {
+		return errTaskDeadline
+	}
+	if h.s.RecoveringWindow() && (!h.r.now().Before(h.s.AutoView().Deadline) || h.elapsed() >= int64(h.r.cfg.MaxTurnDuration)) {
+		return ports.ErrLimit
+	}
+	return nil
 }
 
 // Consume the right to recover in the same durable batch as the entire

@@ -86,9 +86,9 @@ func (s *Store) readClaims(path string, t ports.TenantID, id ports.SessionID) (*
 	}
 }
 
-// 旧日志没有占用记录。首次升级在目录锁下逐批补齐，遇到历史冲突、缺钥或未能核验的事实时拒绝。
-func (s *Store) importClaims(ctx context.Context, tenant ports.TenantID, path string) (*claims, error) {
-	entries, err := os.ReadDir(filepath.Dir(path))
+// 缺少索引时在目录锁下逐批核对旧日志，遇到历史冲突、缺钥或未能核验的事实时拒绝。
+func (s *Store) scanClaims(ctx context.Context, tenant ports.TenantID, dir string) (*claims, error) {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -118,16 +118,21 @@ func (s *Store) importClaims(ctx context.Context, tenant ports.TenantID, path st
 			return nil, err
 		}
 	}
+	return index, nil
+}
+
+func (m *claims) publish(path string) error {
 	var data []byte
-	for key, value := range index.byKey {
+	for key, value := range m.byKey {
 		data = append(append(data, key[:]...), value[:]...)
-		index.extend(data[len(data)-recordSize:])
+		m.extend(data[len(data)-recordSize:])
 	}
-	if err := replace(path, append(data, index.seal[:]...)); err != nil {
-		return nil, err
+	if err := replace(path, append(data, m.seal[:]...)); err != nil {
+		return err
 	}
-	index.stamp, err = os.Lstat(path)
-	return index, err
+	var err error
+	m.stamp, err = os.Lstat(path)
+	return err
 }
 
 func (s *Store) importSession(ctx context.Context, t ports.TenantID, id ports.SessionID, index *claims) error {
@@ -215,7 +220,16 @@ func (s *Store) claim(ctx context.Context, t ports.TenantID, sid ports.SessionID
 		var err error
 		index, err = s.readClaims(path, t, sid)
 		if errors.Is(err, os.ErrNotExist) {
-			index, err = s.importClaims(ctx, t, path)
+			index, err = s.scanClaims(ctx, t, dir)
+			if err != nil {
+				return err
+			}
+			if !reserve {
+				// 查询不发布或缓存临时索引。真正占用时须在写锁下重新核对。
+				_, err = index.check(commandPair(t, sid, id, digest))
+				return err
+			}
+			err = index.publish(path)
 		}
 		if err != nil {
 			return err

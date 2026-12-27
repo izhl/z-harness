@@ -45,6 +45,25 @@ receipt, err := runtime.SubmitControl(ctx, ports.ControlCommand{
 
 Only an approval group with undecided items in the target turn can be canceled. If cancellation wins, the receipt reports `cancel_requested` and both the original command and queued inputs become `Canceled`. Existing decisions remain on record and no calls in the group will be dispatched. To retain the queue, use `Cancel` on the original handle with `KeepInbox`. If the deadline has passed, the group closes at the original deadline and the cancellation that triggered the timeout returns `no_effect`. A new cancellation is rejected if the target has ended or a different turn has begun. Retry with the original cancellation ID and the same principal.
 
+## Discard an unclaimed input
+
+With task checks or Goal, use an ordinary `AgentHandle.Inject` for the first prompt. New steering requires an open turn. A new follow-up can join an open turn or start a separate task directly after completion with an empty inbox and an idle writer. `LiveRuntime.Queue` always requires an open turn for new input. Ineligible idle input returns `ErrBusy` without appending an event. Retrying an authorized ID with the original input returns its current receipt. A different input under that ID conflicts. A released approval handle cannot add new input to a different checked pause. Ordinary sessions keep their existing behavior.
+
+Older valid checked sessions can hold user input in `ready` or steering in `completed`. Use the same explicit discard procedure for those heads. A runnable follow-up after completion still takes its normal path.
+
+After a checked turn fails, is canceled with `KeepInbox`, or closes as interrupted, inspect the first input in a private replay. Release any outstanding write handle. Authorize `DiscardQueued` separately in `AuthorizeControl` and use an atomic writer. A nonempty `view.DiscardableInput()` identifies the only eligible command, either steering or a user follow-up.
+
+```go
+target := view.DiscardableInput()
+// Proceed only after the user selects this nonempty target for discard.
+receipt, err := runtime.SubmitControl(ctx, ports.ControlCommand{
+    TenantID: view.TenantID, SessionID: view.SessionID, ID: discardID,
+    Kind: ports.DiscardQueued, Reference: string(target),
+})
+```
+
+Retry with the same principal, control ID and target. The control receipt reports `cancel_requested`. The target gets its own `executed` / `canceled` receipt in the same batch using the existing inbox discard events. A new control for a stale target fails. Pending approvals, unverified outcomes, budget reviews and automatic continuations are ineligible. Replay again before deciding about the next input. Once the queue is empty, `Resume` and `Inject` with a fresh ID start a separate task with its own evidence and the same session ledger.
+
 ## Deadlines and restarts
 
 The local runtime calculates an absolute deadline once from `ApprovalTTL`. Use `Clock` to supply a trusted clock and a one-shot timer. The timer callback can only wake the deadline check. The runtime reads the time again after acquiring write access. Reaching the exact deadline counts as a timeout. After a restart, the host should call `Resume` for known sessions to restore the timer for the original deadline. `Replay` alone starts no scheduling. If any items remain undecided, `Resume` returns `ErrApprovalRequired`.

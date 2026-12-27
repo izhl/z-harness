@@ -294,7 +294,7 @@ func (s *State) apply(e ports.SessionEvent, progress *progressLog, hook *ports.H
 		if s.LastSeq != 0 || d.Subject == "" || d.Binding == "" || d.TextKeep < 0 || d.TextKeep > 1024 {
 			return ports.ErrCorrupt
 		}
-		if p := d.Auto; p != nil && (p.Version != event.CompactPolicy || p.Keep < 1 || p.Keep > 1024 || p.Target <= 0 || p.Target > 1<<30) {
+		if d.Auto != nil && !d.Auto.Valid() {
 			return ports.ErrCorrupt
 		}
 		s.Auto = d.Auto

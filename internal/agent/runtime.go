@@ -22,7 +22,6 @@ import (
 )
 
 const ttl = 30 * time.Second
-const defaultTokenBudget = 1 << 20
 
 type runtime struct {
 	hooks loopHooks
@@ -71,7 +70,7 @@ func New(o api.Options) (api.Runtime, error) {
 		o.MaxTokens = 1024
 	}
 	if o.TokenBudget == 0 {
-		o.TokenBudget = defaultTokenBudget
+		o.TokenBudget = event.DefaultTokenBudget
 	}
 	if o.Parallelism == 0 {
 		o.Parallelism = 10
@@ -145,7 +144,7 @@ func New(o api.Options) (api.Runtime, error) {
 	// 绑定所有可序列化配置。宿主负责用 Profile 和工具版本标记回调语义变更。
 	r.binding, r.legacy, r.extension = binding(o), binding(legacy), extension(o)
 	// 数值刚好等于默认值时也区分显式硬预算，防止重启省略配置而降级为估算。
-	if hardBudget && o.TokenBudget == defaultTokenBudget && o.MaxTurnTokens == defaultTokenBudget && o.MaxCostMicros == 0 {
+	if hardBudget && event.HasDefaultLimits(o.TokenBudget, o.MaxTurnTokens, o.MaxCostMicros) {
 		r.extension = hardExtension(r.extension)
 	}
 	if r.binding == "" {

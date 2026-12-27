@@ -517,6 +517,7 @@ func TestTaskApprovalRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer rt.Close(context.Background())
+		w.taskHistory = func(ctx context.Context) (ports.ReplayView, error) { return rt.Replay(ctx, "local", "sample") }
 		v, err := rt.Replay(t.Context(), "local", "sample")
 		if err != nil || v.Pending == nil {
 			t.Fatal("missing pending call", err)
@@ -531,7 +532,7 @@ func TestTaskApprovalRecovery(t *testing.T) {
 	}
 	binary := buildCLI(t)
 	for _, stream := range []bool{false, true} {
-		for _, mode := range []string{"expired", "unknown", "goal_unknown"} {
+		for _, mode := range []string{"expired", "unknown", "goal_unknown", "existing_unknown"} {
 			t.Run(fmt.Sprintf("%t/%s", stream, mode), func(t *testing.T) {
 				args := []string{"--require", "write:new.go"}
 				if mode == "goal_unknown" {
@@ -541,12 +542,32 @@ func TestTaskApprovalRecovery(t *testing.T) {
 				if stream {
 					batch = streamCalls
 				}
-				s := compactScenario(t, stream, func(w http.ResponseWriter, n int, _ []byte, _ []ports.Message) {
-					if n != 1 {
+				reads := 0
+				if mode == "existing_unknown" {
+					reads = 1
+				}
+				s := compactScenario(t, stream, func(w http.ResponseWriter, n int, _ []byte, m []ports.Message) {
+					if n <= reads {
+						io.WriteString(w, measured(batch(tool("prior", "read", `{"path":"new.go"}`)), stream))
+						return
+					}
+					if n != reads+1 {
 						t.Error("dispatched after approval failure")
 					}
-					io.WriteString(w, measured(batch(tool("one", "write", createFile)), stream))
+					args := createFile
+					if reads != 0 {
+						var file snapshot
+						if !exactResult(m[len(m)-1].Content, &file) || file.Content != "original" {
+							t.Error("no original read")
+							return
+						}
+						args = strings.Replace(args, "missing", file.Revision, 1)
+					}
+					io.WriteString(w, measured(batch(tool("one", "write", args)), stream))
 				})
+				if reads != 0 {
+					writeFixture(t, s.work, "new.go", "original")
+				}
 				for i, arg := range s.flags {
 					if arg == "--endpoint" {
 						s.endpoint = s.flags[i+1]
@@ -578,11 +599,11 @@ func TestTaskApprovalRecovery(t *testing.T) {
 						t.Fatal("crash fixture failed", err)
 					}
 					lost := s.taskReplay(binary, args...)
-					if b, err := os.ReadFile(path); string(b) != "package p" || err != nil || lost.Task.ToolDispatches != 1 || lost.Task.ToolResults != 0 || lost.Completion.Status != "blocked" {
+					if b, err := os.ReadFile(path); string(b) != "package p" || err != nil || lost.Task.ToolDispatches != reads+1 || lost.Task.ToolResults != reads || lost.Completion.Status != "blocked" {
 						t.Fatal("unexpected crash boundary")
 					}
 					recovered := s.process(binary, false, "--action", "resume")
-					if len(recovered.Unverified) != 1 || recovered.Status != ports.NeedsVerification || recovered.Task.ToolResults != 1 {
+					if len(recovered.Unverified) != 1 || recovered.Status != ports.NeedsVerification || recovered.Task.ToolResults != reads+1 {
 						t.Fatal("unknown write not preserved")
 					}
 					verify := []string{"--action", "verify", "--token", recovered.Unverified[0].Reference, "--conclusion", "succeeded", "--evidence", "inspection"}
@@ -600,7 +621,7 @@ func TestTaskApprovalRecovery(t *testing.T) {
 					s.process(binary, false, "--action", "resume")
 				}
 				v := s.taskReplay(binary, args...)
-				if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) || s.requests.Load() != 1 || v.Completion.Status != "blocked" || v.ChargedTokens != 16 {
+				if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) || int(s.requests.Load()) != reads+1 || v.Completion.Status != "blocked" || v.ChargedTokens != int64(reads+1)*16 {
 					t.Fatal("repeated effect or request")
 				}
 			})
